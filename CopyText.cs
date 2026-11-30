@@ -42,7 +42,8 @@ public static class CopyText
 
     static void OnDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.Source != sender && e.OriginalSource != sender) return;
+        // A real click usually comes from the Run inside the TextBlock, so the source is not checked.
+        // The event tunnels from the outside in, so the innermost TextBlock is the one that stays.
         pressed = (TextBlock)sender;
         pressedAt = e.GetPosition(pressed);
     }
@@ -67,7 +68,7 @@ public static class CopyText
         for (DependencyObject? o = tb; o != null; o = Parent(o))
         {
             if (o is ButtonBase or MenuItem or ComboBox or TextBoxBase or ScrollBar or ToolTip or TabItem)
-                return false;
+            return false;
         }
         return true;
     }
