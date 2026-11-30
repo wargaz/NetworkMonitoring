@@ -1,0 +1,277 @@
+using System.Collections.ObjectModel;
+using System.Net;
+using System.Net.NetworkInformation;
+using NetworkMonitoring.Core;
+using NetworkMonitoring.Services;
+
+namespace NetworkMonitoring.Models;
+
+public enum DeviceKind { Unknown, Router, Computer, Phone, Media, Printer, SmartHome, Server }
+
+public sealed class Device : ObservableObject
+{
+    public const int HistoryLength = 60;
+
+    readonly Queue<double> history = new();
+    int pingsSent, pingsLost, failStreak;
+
+    public Device(IPAddress ip) { address = ip; }
+
+    IPAddress address;
+    public IPAddress Address
+    {
+        get => address;
+        set { if (Set(ref address, value)) { OnPropertyChanged(nameof(Ip)); OnPropertyChanged(nameof(SortKey)); Refresh(); } }
+    }
+    public string Ip => address.ToString();
+    public uint SortKey => IpUtil.ToUInt(address);
+
+    PhysicalAddress? physical;
+    public PhysicalAddress? Physical
+    {
+        get => physical;
+        set { if (Set(ref physical, value)) { OnPropertyChanged(nameof(Mac)); OnPropertyChanged(nameof(Key)); } }
+    }
+    public string Mac => IpUtil.FormatMac(physical);
+
+    // MAC is the stable identity. IP addresses move around with DHCP.
+    public string Key => Mac != "" ? Mac : Ip;
+
+    string vendor = "";
+    public string Vendor { get => vendor; set { if (Set(ref vendor, value)) Refresh(); } }
+
+    string hostname = "";
+    public string Hostname { get => hostname; set { if (Set(ref hostname, value)) Refresh(); } }
+
+    string mdnsName = "";
+    public string MdnsName { get => mdnsName; set { if (Set(ref mdnsName, value)) Refresh(); } }
+
+    IReadOnlyList<string> services = Array.Empty<string>();
+    public IReadOnlyList<string> Services
+    {
+        get => services;
+        set { if (Set(ref services, value)) { OnPropertyChanged(nameof(ServicesText)); Refresh(); } }
+    }
+    public string ServicesText => string.Join(", ", services);
+
+    string customName = "";
+    public string CustomName { get => customName; set { if (Set(ref customName, value?.Trim() ?? "")) Refresh(); } }
+
+    bool isSelf;
+    public bool IsSelf { get => isSelf; set { if (Set(ref isSelf, value)) Refresh(); } }
+
+    bool isGateway;
+    public bool IsGateway { get => isGateway; set { if (Set(ref isGateway, value)) Refresh(); } }
+
+    bool isNew;
+    public bool IsNew { get => isNew; set => Set(ref isNew, value); }
+
+    bool isOnline;
+    public bool IsOnline { get => isOnline; set { if (Set(ref isOnline, value)) OnPropertyChanged(nameof(StatusText)); } }
+
+    // Some devices only answer ARP. They are found by scans but cannot have their latency measured.
+    bool respondsToPing;
+    public bool RespondsToPing { get => respondsToPing; set { if (Set(ref respondsToPing, value)) OnPropertyChanged(nameof(LatencyText)); } }
+
+    DateTime firstSeen = DateTime.Now, lastSeen = DateTime.Now;
+    public DateTime FirstSeen { get => firstSeen; set => Set(ref firstSeen, value); }
+    public DateTime LastSeen { get => lastSeen; set { if (Set(ref lastSeen, value)) OnPropertyChanged(nameof(StatusText)); } }
+
+    public string NetworkId { get; set; } = "";
+
+    // ---- Names and looks ----
+
+    public string DisplayName
+    {
+        get
+        {
+            if (customName != "") return customName;
+            if (isSelf) return "This computer";
+            if (mdnsName != "") return mdnsName;
+            if (hostname != "") return ShortHost(hostname);
+            if (isGateway) return "Router";
+            if (vendor != "" && vendor != "Private address") return ShortVendor(vendor) + " device";
+            return "Unknown device";
+        }
+    }
+
+    public string Subtitle
+    {
+        get
+        {
+            var parts = new List<string> { Ip };
+            if (vendor != "") parts.Add(vendor);
+            if (isGateway && customName == "" && mdnsName == "" && hostname == "") { }
+            else if (isGateway) parts.Add("Router");
+            return string.Join("  ·  ", parts);
+        }
+    }
+
+    public DeviceKind Kind { get; private set; }
+    public string Glyph => Kind switch
+    {
+        DeviceKind.Router => "\uE968",
+        DeviceKind.Computer => "\uE977",
+        DeviceKind.Phone => "\uE8EA",
+        DeviceKind.Media => "\uE7F4",
+        DeviceKind.Printer => "\uE749",
+        DeviceKind.SmartHome => "\uEA80",
+        DeviceKind.Server => "\uE839",
+        _ => "\uE9CE",
+    };
+
+    void Refresh()
+    {
+        Kind = GuessKind();
+        OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(Kind));
+        OnPropertyChanged(nameof(Glyph));
+    }
+
+    static string ShortHost(string host)
+    {
+        // "my-laptop.home.lan" -> "my-laptop". Keep full names that are only an IP-like string.
+        int dot = host.IndexOf('.');
+        return dot > 0 && !char.IsDigit(host[0]) ? host[..dot] : host;
+    }
+
+    static readonly System.Text.RegularExpressions.Regex VendorSuffix = new(
+        @"[\s,.]+(co|ltd|inc|corp|corporation|incorporated|limited|gmbh|llc|bv|b\.v|sa|ag|ab|as|oy|pte|plc|kk|" +
+        @"trading|systems|technologies|technology|electronics|international|industries|industrial|ind|precision|communications|singapore)\.?$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    // "Hon Hai Precision Ind. Co.,Ltd." -> "Hon Hai", "Google, Inc." -> "Google"
+    static string ShortVendor(string v)
+    {
+        string s = v.Trim();
+        for (int i = 0; i < 8; i++)
+        {
+            string next = VendorSuffix.Replace(s, "").TrimEnd(' ', ',', '.');
+            if (next == s || next.Length < 2) break;
+            s = next;
+        }
+        return s;
+    }
+
+    static readonly (DeviceKind Kind, string[] Words)[] Hints =
+    {
+        (DeviceKind.Printer, new[] { "printer", "ipp", "pdl-datastream", "brother", "canon", "epson", "kyocera", "lexmark", "xerox", "officejet", "laserjet" }),
+        (DeviceKind.Media, new[] { "googlecast", "chromecast", "airplay", "raop", "roku", "bravia", "webos", "tizen", "sonos", "spotify", "appletv", "apple-tv", "shield", "firetv", "fire tv", " tv", "-tv", "television", "speaker", "homepod" }),
+        (DeviceKind.Phone, new[] { "iphone", "ipad", "android", "galaxy", "pixel", "oneplus", "xiaomi", "redmi", "huawei", "phone", "apple-mobdev", "companion-link" }),
+        (DeviceKind.SmartHome, new[] { "espressif", "esp32", "esp8266", "esp_", "tuya", "shelly", "philips lighting", "signify", "hue", "nest", "ring", "sonoff", "ewelink", "homekit", "hap", "matter", "wiz", "lifx", "ecobee", "tp-link smart", "kasa" }),
+        (DeviceKind.Server, new[] { "raspberry", "synology", "qnap", "nas", "server", "unraid", "truenas", "proxmox", "home assistant", "homeassistant" }),
+        (DeviceKind.Computer, new[] { "desktop", "laptop", "macbook", "imac", "mac-mini", "workstation", " pc", "-pc", "smb", "rdp", "device-info", "workgroup", "intel corporate", "dell", "lenovo", "asustek", "micro-star", "gigabyte" }),
+    };
+
+    DeviceKind GuessKind()
+    {
+        if (isSelf) return DeviceKind.Computer;
+        if (isGateway) return DeviceKind.Router;
+        string text = (" " + customName + " " + mdnsName + " " + hostname + " " + vendor + " " + ServicesText + " ").ToLowerInvariant();
+        foreach (var (kind, words) in Hints)
+            if (words.Any(text.Contains)) return kind;
+        return DeviceKind.Unknown;
+    }
+
+    // ---- Latency ----
+
+    long? latency;
+    public long? LatencyMs { get => latency; private set { if (Set(ref latency, value)) OnPropertyChanged(nameof(LatencyText)); } }
+
+    public string LatencyText =>
+        !isOnline ? "" :
+        !respondsToPing ? "no ping" :
+        latency == null ? "timeout" :
+        latency < 1 ? "<1 ms" : $"{latency} ms";
+
+    IReadOnlyList<double> historyArray = Array.Empty<double>();
+    // Recent latencies, oldest first. NaN marks a lost ping.
+    public IReadOnlyList<double> History { get => historyArray; private set => Set(ref historyArray, value); }
+
+    public string StatsText
+    {
+        get
+        {
+            var ok = history.Where(v => !double.IsNaN(v)).ToList();
+            if (ok.Count == 0) return respondsToPing ? "No replies yet" : "Does not answer ping";
+            return $"avg {ok.Average():0} ms  ·  min {ok.Min():0} ms  ·  max {ok.Max():0} ms";
+        }
+    }
+
+    public string LossText => pingsSent == 0 ? "–" : $"{100.0 * pingsLost / pingsSent:0.#} %";
+
+    public void AddSample(long? ms)
+    {
+        pingsSent++;
+        if (ms == null) { pingsLost++; failStreak++; }
+        else
+        {
+            failStreak = 0;
+            RespondsToPing = true;
+            IsOnline = true;
+            LastSeen = DateTime.Now;
+        }
+
+        history.Enqueue(ms ?? double.NaN);
+        while (history.Count > HistoryLength) history.Dequeue();
+        History = history.ToArray();
+        LatencyMs = ms;
+
+        // A few lost pings in a row means the device has left (or gone to sleep).
+        if (failStreak >= 4) IsOnline = false;
+
+        OnPropertyChanged(nameof(StatsText));
+        OnPropertyChanged(nameof(LossText));
+    }
+
+    public string StatusText =>
+        isOnline ? "Online" :
+        $"Last seen {Ago(lastSeen)}";
+
+    static string Ago(DateTime t)
+    {
+        var d = DateTime.Now - t;
+        if (d.TotalMinutes < 1) return "just now";
+        if (d.TotalHours < 1) return $"{(int)d.TotalMinutes} min ago";
+        if (d.TotalDays < 1) return $"{(int)d.TotalHours} h ago";
+        if (d.TotalDays < 30) return $"{(int)d.TotalDays} days ago";
+        return t.ToString("yyyy-MM-dd");
+    }
+
+    public void RefreshStatus() => OnPropertyChanged(nameof(StatusText));
+
+    // ---- Ports ----
+
+    public ObservableCollection<OpenPort> OpenPorts { get; } = new();
+
+    bool isPortScanning;
+    public bool IsPortScanning { get => isPortScanning; set => Set(ref isPortScanning, value); }
+
+    string portStatus = "";
+    public string PortStatus { get => portStatus; set => Set(ref portStatus, value); }
+
+    // ---- Persistence ----
+
+    public KnownDevice ToKnown() => new()
+    {
+        Key = Key, NetworkId = NetworkId, Ip = Ip, Mac = Mac, CustomName = customName,
+        Hostname = hostname, MdnsName = mdnsName, Vendor = vendor, FirstSeen = firstSeen, LastSeen = lastSeen,
+    };
+
+    public static Device FromKnown(KnownDevice k)
+    {
+        var d = new Device(IPAddress.TryParse(k.Ip, out var ip) ? ip : IPAddress.Any)
+        {
+            NetworkId = k.NetworkId,
+            CustomName = k.CustomName,
+            Hostname = k.Hostname,
+            MdnsName = k.MdnsName,
+            Vendor = k.Vendor,
+            FirstSeen = k.FirstSeen,
+            LastSeen = k.LastSeen,
+        };
+        if (k.Mac != "" && PhysicalAddress.TryParse(k.Mac.Replace(":", "-"), out var mac)) d.Physical = mac;
+        return d;
+    }
+}
