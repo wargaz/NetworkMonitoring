@@ -756,8 +756,7 @@ public sealed class MainViewModel : ObservableObject
     void Copy(string? text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        try { Clipboard.SetText(text); Show($"Copied {text}"); }
-        catch { Show("Could not copy to the clipboard"); }
+        CopyText.Copy(text);
     }
 
     // ---- Export and saving ----

@@ -19,6 +19,7 @@ public partial class App : Application
         DispatcherUnhandledException += (_, args) => { Log(args.Exception); args.Handled = true; };
         TaskScheduler.UnobservedTaskException += (_, args) => { Log(args.Exception); args.SetObserved(); };
         base.OnStartup(e);
+        CopyText.Register();
 
         // Only one copy runs. Starting it again brings the running one to the front.
         instance = new Mutex(true, @"Local\NetworkMonitoring.Instance", out bool first);

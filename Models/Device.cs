@@ -102,11 +102,10 @@ public sealed class Device : ObservableObject
         {
             if (customName != "") return customName;
             if (isSelf) return "This computer";
-            if (mdnsName != "" && !LooksLikeId(mdnsName)) return mdnsName;
-            if (upnpName != "") return upnpName;
-            if (netbiosName != "") return netbiosName;
-            if (hostname != "") return ShortHost(hostname);
-            if (mdnsName != "") return mdnsName;
+            // Some devices announce a serial number or UUID as their name. Skip those.
+            string host = hostname != "" ? ShortHost(hostname) : "";
+            foreach (var name in new[] { mdnsName, upnpName, netbiosName, host })
+                if (name != "" && !LooksLikeId(name)) return name;
             if (isGateway) return "Router";
             if (vendor != "" && vendor != "Private address") return ShortVendor(vendor) + " device";
             return "Unknown device";

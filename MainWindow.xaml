@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:NetworkMonitoring.Controls"
+        xmlns:local="clr-namespace:NetworkMonitoring"
         x:Name="Root"
         Title="Network Monitoring"
         Icon="network_icon.ico"
@@ -294,7 +295,7 @@
                         <CheckBox Grid.Column="1" Margin="16,0,4,0" Content="Show offline" IsChecked="{Binding ShowOffline}" VerticalAlignment="Center" />
                     </Grid>
 
-                    <ListBox Grid.Row="1" ItemsSource="{Binding DevicesView}" SelectedItem="{Binding SelectedDevice}"
+                    <ListBox Grid.Row="1" ItemsSource="{Binding DevicesView}" SelectedItem="{Binding SelectedDevice}" local:CopyText.IsEnabled="False"
                              ItemContainerStyle="{StaticResource DeviceItem}" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
@@ -503,19 +504,10 @@
                                 </Grid.RowDefinitions>
 
                                 <TextBlock Grid.Row="0" Text="IP address" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Ip}" Style="{StaticResource Value}" />
-                                <Button Grid.Row="0" Grid.Column="2" Padding="6,2" Margin="4,-4,0,6" ToolTip="Copy"
-                                        Command="{Binding DataContext.CopyCommand, ElementName=Root}" CommandParameter="{Binding Ip}">
-                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12" />
-                                </Button>
+                                <TextBlock Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Ip}" Style="{StaticResource Value}" />
 
                                 <TextBlock Grid.Row="1" Text="MAC address" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Mac}" Style="{StaticResource Value}" />
-                                <Button Grid.Row="1" Grid.Column="2" Padding="6,2" Margin="4,-4,0,6" ToolTip="Copy"
-                                        Command="{Binding DataContext.CopyCommand, ElementName=Root}" CommandParameter="{Binding Mac}"
-                                        Visibility="{Binding Mac, Converter={StaticResource EmptyToCollapsed}}">
-                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12" />
-                                </Button>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Mac}" Style="{StaticResource Value}" />
 
                                 <TextBlock Grid.Row="2" Text="Manufacturer" Style="{StaticResource Secondary}" Visibility="{Binding Vendor, Converter={StaticResource EmptyToCollapsed}}" />
                                 <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Vendor}" Style="{StaticResource Value}" Visibility="{Binding Vendor, Converter={StaticResource EmptyToCollapsed}}" />
