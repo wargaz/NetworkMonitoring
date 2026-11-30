@@ -14,6 +14,11 @@ public sealed class LocalNetwork
     public IPAddress? Gateway { get; init; }
     public PhysicalAddress? Mac { get; init; }
     public bool IsVirtual { get; init; }
+    public string InterfaceId { get; init; } = "";
+    public bool IsWireless { get; init; }
+    // Link speed in bits per second, as Windows reports it.
+    public long Speed { get; init; }
+    public IPAddress? Dns { get; init; }
 
     // The hosts that get scanned. Large networks are cut down to the /24 around this computer.
     public required uint FirstHost { get; init; }
@@ -62,6 +67,8 @@ public static class LocalNetworks
                 .Select(g => g.Address)
                 .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any));
 
+            var dns = props.DnsAddresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+
             string text = (ni.Name + " " + ni.Description).ToLowerInvariant();
             bool isVirtual = VirtualHints.Any(text.Contains);
 
@@ -89,6 +96,10 @@ public static class LocalNetworks
                     Gateway = gateway,
                     Mac = ni.GetPhysicalAddress(),
                     IsVirtual = isVirtual,
+                    InterfaceId = ni.Id,
+                    IsWireless = ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211,
+                    Speed = ni.Speed,
+                    Dns = dns,
                     FirstHost = network + 1,
                     LastHost = broadcast - 1,
                 });

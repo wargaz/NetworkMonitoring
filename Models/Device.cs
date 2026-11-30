@@ -54,6 +54,21 @@ public sealed class Device : ObservableObject
     }
     public string ServicesText => string.Join(", ", services);
 
+    // Name and model from UPnP (TVs, routers, NAS boxes, consoles).
+    string upnpName = "";
+    public string UpnpName { get => upnpName; set { if (Set(ref upnpName, value)) Refresh(); } }
+
+    string model = "";
+    public string Model { get => model; set { if (Set(ref model, value)) Refresh(); } }
+
+    // Computer name from NetBIOS (Windows PCs, Samba).
+    string netbiosName = "";
+    public string NetbiosName { get => netbiosName; set { if (Set(ref netbiosName, value)) Refresh(); } }
+
+    // Notify when this device goes offline or comes back.
+    bool watch;
+    public bool Watch { get => watch; set => Set(ref watch, value); }
+
     string customName = "";
     public string CustomName { get => customName; set { if (Set(ref customName, value?.Trim() ?? "")) Refresh(); } }
 
@@ -87,8 +102,11 @@ public sealed class Device : ObservableObject
         {
             if (customName != "") return customName;
             if (isSelf) return "This computer";
-            if (mdnsName != "") return mdnsName;
+            if (mdnsName != "" && !LooksLikeId(mdnsName)) return mdnsName;
+            if (upnpName != "") return upnpName;
+            if (netbiosName != "") return netbiosName;
             if (hostname != "") return ShortHost(hostname);
+            if (mdnsName != "") return mdnsName;
             if (isGateway) return "Router";
             if (vendor != "" && vendor != "Private address") return ShortVendor(vendor) + " device";
             return "Unknown device";
@@ -100,9 +118,8 @@ public sealed class Device : ObservableObject
         get
         {
             var parts = new List<string> { Ip };
-            if (vendor != "") parts.Add(vendor);
-            if (isGateway && customName == "" && mdnsName == "" && hostname == "") { }
-            else if (isGateway) parts.Add("Router");
+            if (model != "") parts.Add(model);
+            else if (vendor != "") parts.Add(vendor);
             return string.Join("  ·  ", parts);
         }
     }
@@ -127,6 +144,13 @@ public sealed class Device : ObservableObject
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(Kind));
         OnPropertyChanged(nameof(Glyph));
+    }
+
+    // Some devices announce a serial number instead of a name, e.g. "A124AF83A926A9A2-00000000A99A4227".
+    static bool LooksLikeId(string name)
+    {
+        string bare = new(name.Where(c => c is not ('-' or '_' or ':' or '.')).ToArray());
+        return bare.Length >= 12 && bare.All(Uri.IsHexDigit);
     }
 
     static string ShortHost(string host)
@@ -168,7 +192,8 @@ public sealed class Device : ObservableObject
     {
         if (isSelf) return DeviceKind.Computer;
         if (isGateway) return DeviceKind.Router;
-        string text = (" " + customName + " " + mdnsName + " " + hostname + " " + vendor + " " + ServicesText + " ").ToLowerInvariant();
+        string text = (" " + customName + " " + mdnsName + " " + upnpName + " " + model + " " + netbiosName + " " +
+                       hostname + " " + vendor + " " + ServicesText + " ").ToLowerInvariant();
         foreach (var (kind, words) in Hints)
             if (words.Any(text.Contains)) return kind;
         return DeviceKind.Unknown;
@@ -251,12 +276,43 @@ public sealed class Device : ObservableObject
     string portStatus = "";
     public string PortStatus { get => portStatus; set => Set(ref portStatus, value); }
 
+    string portWarning = "";
+    public string PortWarning { get => portWarning; set => Set(ref portWarning, value); }
+
+    // ---- Uptime history ----
+
+    IReadOnlyList<Session> onlineSessions = Array.Empty<Session>();
+    public IReadOnlyList<Session> OnlineSessions { get => onlineSessions; private set => Set(ref onlineSessions, value); }
+
+    IReadOnlyList<Session> coverageSessions = Array.Empty<Session>();
+    public IReadOnlyList<Session> CoverageSessions { get => coverageSessions; private set => Set(ref coverageSessions, value); }
+
+    int historyVersion;
+    public int HistoryVersion { get => historyVersion; private set => Set(ref historyVersion, value); }
+
+    string uptimeDayText = "", uptimeWeekText = "";
+    public string UptimeDayText { get => uptimeDayText; private set => Set(ref uptimeDayText, value); }
+    public string UptimeWeekText { get => uptimeWeekText; private set => Set(ref uptimeWeekText, value); }
+
+    public void SetHistory(IReadOnlyList<Session> online, IReadOnlyList<Session> coverage)
+    {
+        OnlineSessions = online;
+        CoverageSessions = coverage;
+        HistoryVersion++;
+        var now = DateTime.Now;
+        UptimeDayText = UptimeText(HistoryStore.Uptime(online, coverage, now.AddDays(-1), now));
+        UptimeWeekText = UptimeText(HistoryStore.Uptime(online, coverage, now.AddDays(-7), now));
+    }
+
+    static string UptimeText(double? share) => share == null ? "No data yet" : $"{share.Value * 100:0.#} % online";
+
     // ---- Persistence ----
 
     public KnownDevice ToKnown() => new()
     {
         Key = Key, NetworkId = NetworkId, Ip = Ip, Mac = Mac, CustomName = customName,
         Hostname = hostname, MdnsName = mdnsName, Vendor = vendor, FirstSeen = firstSeen, LastSeen = lastSeen,
+        UpnpName = upnpName, Model = model, NetbiosName = netbiosName, Watch = watch,
     };
 
     public static Device FromKnown(KnownDevice k)
@@ -268,6 +324,10 @@ public sealed class Device : ObservableObject
             Hostname = k.Hostname,
             MdnsName = k.MdnsName,
             Vendor = k.Vendor,
+            UpnpName = k.UpnpName ?? "",
+            Model = k.Model ?? "",
+            NetbiosName = k.NetbiosName ?? "",
+            Watch = k.Watch,
             FirstSeen = k.FirstSeen,
             LastSeen = k.LastSeen,
         };

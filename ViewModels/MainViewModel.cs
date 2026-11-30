@@ -17,20 +17,45 @@ using NetworkMonitoring.Services;
 
 namespace NetworkMonitoring.ViewModels;
 
+public sealed record Warning(string Title, string Detail);
+
 public sealed class MainViewModel : ObservableObject
 {
     static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(2);
     static readonly TimeSpan RescanInterval = TimeSpan.FromMinutes(3);
+    static readonly IPAddress InternetTarget = IPAddress.Parse("1.1.1.1");
+
+    // Ports that are risky to leave open on a home network, with the reason.
+    static readonly Dictionary<int, string> RiskyPorts = new()
+    {
+        [21] = "FTP sends passwords unencrypted",
+        [23] = "Telnet sends passwords unencrypted",
+        [3389] = "Remote Desktop is a common target for password guessing",
+        [5900] = "VNC often has weak or no passwords",
+        [3306] = "a MySQL database is reachable from the network",
+        [5432] = "a PostgreSQL database is reachable from the network",
+        [1883] = "MQTT without encryption lets anyone on the network read and send smart home messages",
+    };
 
     readonly Dispatcher ui = Application.Current.Dispatcher;
     readonly Dictionary<string, KnownDevice> known; // NetworkId|Key -> device
-    readonly DispatcherTimer pingTimer, rescanTimer, clockTimer, messageTimer;
+    readonly AppSettings settings = AppSettings.Load();
+    readonly HistoryStore history = new();
+    readonly DispatcherTimer pingTimer, rescanTimer, clockTimer, messageTimer, internetTimer;
     CancellationTokenSource? scanCts;
     bool pinging;
+    // Watched devices only notify once a full scan of this network has settled who is online.
+    bool monitoringReady;
+    int clockTicks;
 
     public ObservableCollection<LocalNetwork> Networks { get; } = new();
     public ObservableCollection<Device> Devices { get; } = new();
     public ListCollectionView DevicesView { get; }
+    public ObservableCollection<Warning> Warnings { get; } = new();
+    public InternetMonitor Internet { get; } = new();
+
+    // Title, text, and the device it is about (if any).
+    public event Action<string, string, Device?>? Notify;
 
     public RelayCommand ScanCommand { get; }
     public RelayCommand CancelCommand { get; }
@@ -43,6 +68,9 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand ForgetCommand { get; }
     public RelayCommand DismissNewCommand { get; }
     public RelayCommand ShowNewCommand { get; }
+    public RelayCommand DismissWarningsCommand { get; }
+    public RelayCommand TraceCommand { get; }
+    public RelayCommand TraceInternetCommand { get; }
 
     public MainViewModel()
     {
@@ -72,15 +100,26 @@ public sealed class MainViewModel : ObservableObject
         ForgetCommand = new RelayCommand(Forget, () => SelectedDevice is { IsOnline: false });
         DismissNewCommand = new RelayCommand(DismissNew);
         ShowNewCommand = new RelayCommand(() => { ShowOnlyNew = true; });
+        DismissWarningsCommand = new RelayCommand(() => Warnings.Clear());
+        TraceCommand = new RelayCommand(
+            () => { if (selectedDevice != null) TraceWindow.Open(selectedDevice.Address, selectedDevice.DisplayName); },
+            () => SelectedDevice is { IsSelf: false });
+        TraceInternetCommand = new RelayCommand(() => TraceWindow.Open(InternetTarget, "the internet"));
 
         pingTimer = new DispatcherTimer { Interval = PingInterval };
         pingTimer.Tick += async (_, _) => await PingAllAsync();
         rescanTimer = new DispatcherTimer { Interval = RescanInterval };
         rescanTimer.Tick += (_, _) => { if (!IsScanning) _ = ScanAsync(quiet: true); };
         clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        clockTimer.Tick += (_, _) => { foreach (var d in Devices) d.RefreshStatus(); };
+        clockTimer.Tick += (_, _) => ClockTick();
         messageTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         messageTimer.Tick += (_, _) => { messageTimer.Stop(); Message = ""; };
+        internetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        internetTimer.Tick += async (_, _) => await InternetTickAsync();
+
+        Internet.Alert += (title, text) => { if (settings.NotifyInternet) Notify?.Invoke(title, text, null); };
+        Internet.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(InternetMonitor.Title)) OnPropertyChanged(nameof(TrayText)); };
+        Warnings.CollectionChanged += (_, _) => OnPropertyChanged(nameof(WarningCount));
 
         NetworkChange.NetworkAddressChanged += (_, _) => ui.BeginInvoke(RefreshNetworks);
     }
@@ -92,6 +131,8 @@ public sealed class MainViewModel : ObservableObject
         pingTimer.Start();
         rescanTimer.Start();
         clockTimer.Start();
+        internetTimer.Start();
+        _ = InternetTickAsync();
     }
 
     public void Stop()
@@ -99,8 +140,56 @@ public sealed class MainViewModel : ObservableObject
         scanCts?.Cancel();
         pingTimer.Stop();
         rescanTimer.Stop();
+        clockTimer.Stop();
+        internetTimer.Stop();
         Save();
+        history.Save();
+        settings.Save();
     }
+
+    // ---- Settings ----
+
+    public bool KeepInTray
+    {
+        get => settings.KeepInTray;
+        set { settings.KeepInTray = value; settings.Save(); OnPropertyChanged(); }
+    }
+
+    public bool StartWithWindows
+    {
+        get => Autostart.IsEnabled;
+        set { Autostart.Set(value); OnPropertyChanged(); }
+    }
+
+    // Reads the autostart value fresh, in case it was changed outside the app.
+    public void RefreshAutostart() => OnPropertyChanged(nameof(StartWithWindows));
+
+    public bool NotifyNewDevices
+    {
+        get => settings.NotifyNewDevices;
+        set { settings.NotifyNewDevices = value; settings.Save(); OnPropertyChanged(); }
+    }
+
+    public bool NotifyInternet
+    {
+        get => settings.NotifyInternet;
+        set { settings.NotifyInternet = value; settings.Save(); OnPropertyChanged(); }
+    }
+
+    public bool NotifyWarnings
+    {
+        get => settings.NotifyWarnings;
+        set { settings.NotifyWarnings = value; settings.Save(); OnPropertyChanged(); }
+    }
+
+    // Shown once, the first time the window hides to the tray.
+    public bool TrayHintShown
+    {
+        get => settings.TrayHintShown;
+        set { settings.TrayHintShown = value; settings.Save(); }
+    }
+
+    public string TrayText => $"Network Monitoring\n{OnlineCount} devices online  ·  Internet: {Internet.Title}";
 
     // ---- Networks ----
 
@@ -110,10 +199,21 @@ public sealed class MainViewModel : ObservableObject
         get => selectedNetwork;
         set
         {
-            if (value != null && value.Id == selectedNetwork?.Id) { selectedNetwork = value; OnPropertyChanged(); OnPropertyChanged(nameof(NetworkText)); return; }
+            if (value != null && value.Id == selectedNetwork?.Id)
+            {
+                selectedNetwork = value;
+                Internet.Network = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(NetworkText));
+                UpdateWifi();
+                return;
+            }
             Save();
             if (!Set(ref selectedNetwork, value)) return;
+            Internet.Network = value;
+            monitoringReady = false;
             OnPropertyChanged(nameof(NetworkText));
+            UpdateWifi();
             LoadKnownDevices();
             if (value != null) _ = ScanAsync();
         }
@@ -158,6 +258,80 @@ public sealed class MainViewModel : ObservableObject
         UpdateCounts();
     }
 
+    // ---- Wi-Fi or cable ----
+
+    string connectionTitle = "", connectionDetail = "", connectionExtra = "";
+    public string ConnectionTitle { get => connectionTitle; set => Set(ref connectionTitle, value); }
+    public string ConnectionDetail { get => connectionDetail; set => Set(ref connectionDetail, value); }
+    public string ConnectionExtra { get => connectionExtra; set => Set(ref connectionExtra, value); }
+
+    int signal = -1;
+    // Wi-Fi signal quality 0–100, or -1 on a cable.
+    public int Signal { get => signal; set { if (Set(ref signal, value)) OnPropertyChanged(nameof(IsWifi)); } }
+    public bool IsWifi => signal >= 0;
+
+    async void UpdateWifi()
+    {
+        var network = selectedNetwork;
+        if (network == null)
+        {
+            ConnectionTitle = "Not connected";
+            ConnectionDetail = ConnectionExtra = "";
+            Signal = -1;
+            return;
+        }
+
+        if (!network.IsWireless)
+        {
+            ConnectionTitle = "Wired";
+            ConnectionDetail = network.AdapterName;
+            ConnectionExtra = Wifi.Speed(CurrentSpeed(network)) is var s && s != "" ? $"Link speed {s}" : "";
+            Signal = -1;
+            return;
+        }
+
+        var info = await Task.Run(() => Wifi.Read(network.InterfaceId));
+        if (selectedNetwork != network) return;
+        if (info == null)
+        {
+            ConnectionTitle = "Wi-Fi";
+            ConnectionDetail = network.AdapterName;
+            ConnectionExtra = "";
+            Signal = -1;
+            return;
+        }
+
+        ConnectionTitle = info.Ssid == "" ? "Wi-Fi" : info.Ssid;
+        var parts = new List<string> { $"Signal {info.Quality} %" + (info.Rssi is int r && r < 0 ? $" ({r} dBm)" : "") };
+        if (info.Band != "") parts.Add(info.Band + (info.Channel > 0 ? $", channel {info.Channel}" : ""));
+        ConnectionDetail = string.Join("  ·  ", parts);
+        var extra = new List<string>();
+        if (info.Standard != "") extra.Add(info.Standard);
+        if (info.RxMbps > 0 || info.TxMbps > 0) extra.Add($"{Math.Max(info.RxMbps, info.TxMbps)} Mbps link");
+        ConnectionExtra = string.Join("  ·  ", extra);
+        Signal = info.Quality;
+    }
+
+    static long CurrentSpeed(LocalNetwork network)
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.Id == network.InterfaceId)?.Speed ?? network.Speed;
+        }
+        catch
+        {
+            return network.Speed;
+        }
+    }
+
+    int internetTicks;
+    async Task InternetTickAsync()
+    {
+        await Internet.CheckAsync();
+        // Wi-Fi signal moves slowly. Every 15 seconds is plenty.
+        if (internetTicks++ % 3 == 0) UpdateWifi();
+    }
+
     // ---- Scanning ----
 
     bool isScanning;
@@ -183,6 +357,7 @@ public sealed class MainViewModel : ObservableObject
         // Devices count as "new" only once this network has been scanned before.
         bool markNew = known.Values.Any(k => k.NetworkId == network.Id);
         var seen = new HashSet<Device>();
+        var added = new List<Device>();
 
         IsScanning = !quiet;
         Progress = 0;
@@ -191,7 +366,15 @@ public sealed class MainViewModel : ObservableObject
         var self = AddSelf(network);
         seen.Add(self);
 
+        // The router's MAC address, asked directly before the scan, to check the scan's answers against.
+        PhysicalAddress? gatewayMac = network.Gateway != null
+            ? await Task.Run(() => Scanner.Arp(network.Gateway, network.Address))
+            : null;
+        if (Stale()) return;
+        CheckGatewayMac(network, gatewayMac);
+
         var mdns = NameResolver.MdnsAsync(ct);
+        var upnp = Ssdp.DiscoverAsync(network.Address, ct);
         var progressReport = new Progress<double>(p => { if (!quiet) Progress = p; });
 
         try
@@ -202,7 +385,8 @@ public sealed class MainViewModel : ObservableObject
                 ui.BeginInvoke(() =>
                 {
                     if (Stale()) return;
-                    seen.Add(Found(network, hit, vendor, markNew));
+                    var d = Found(network, hit, vendor, markNew, gatewayMac, added);
+                    if (d != null) seen.Add(d);
                 });
             }, progressReport, ct);
         }
@@ -230,8 +414,25 @@ public sealed class MainViewModel : ObservableObject
             }
         }
 
-        var lookups = Devices.Where(d => d.IsOnline && d.Hostname == "" && !d.IsSelf)
-            .Select(async d => { var name = await NameResolver.ReverseDnsAsync(d.Address); if (name != "") d.Hostname = name; });
+        var upnpNames = await upnp;
+        foreach (var d in Devices)
+        {
+            if (!upnpNames.TryGetValue(d.Ip, out var info)) continue;
+            if (info.FriendlyName != "") d.UpnpName = info.FriendlyName;
+            string model = info.Model;
+            if (info.Manufacturer != "" && !model.Contains(info.Manufacturer, StringComparison.OrdinalIgnoreCase))
+                model = (info.Manufacturer + " " + model).Trim();
+            if (model != "") d.Model = model;
+        }
+
+        var lookups = Devices.Where(d => d.IsOnline && !d.IsSelf).Select(async d =>
+        {
+            var dns = d.Hostname == "" ? NameResolver.ReverseDnsAsync(d.Address) : Task.FromResult("");
+            var netbios = NetBios.NameAsync(d.Address, ct);
+            await Task.WhenAll(dns, netbios);
+            if (dns.Result != "") d.Hostname = dns.Result;
+            if (netbios.Result != "") d.NetbiosName = netbios.Result;
+        });
         await Task.WhenAll(lookups);
         if (Stale()) return;
 
@@ -239,7 +440,18 @@ public sealed class MainViewModel : ObservableObject
         Progress = 1;
         ScanText = $"Last scan {DateTime.Now:HH:mm}";
         UpdateCounts();
+        MarkHistory();
         Save();
+
+        if (added.Count > 0 && settings.NotifyNewDevices)
+        {
+            if (added.Count == 1)
+                Notify?.Invoke("New device on your network", $"{added[0].DisplayName}  ({added[0].Ip})", added[0]);
+            else
+                Notify?.Invoke($"{added.Count} new devices on your network",
+                    string.Join(", ", added.Take(4).Select(d => d.DisplayName)) + (added.Count > 4 ? " and more" : ""), null);
+        }
+        monitoringReady = true;
     }
 
     Device AddSelf(LocalNetwork network)
@@ -261,9 +473,26 @@ public sealed class MainViewModel : ObservableObject
         return self;
     }
 
-    Device Found(LocalNetwork network, ScanHit hit, string vendor, bool markNew)
+    Device? Found(LocalNetwork network, ScanHit hit, string vendor, bool markNew, PhysicalAddress? gatewayMac, List<Device> added)
     {
         string mac = IpUtil.FormatMac(hit.Mac);
+        bool isGateway = network.Gateway != null && hit.Ip.Equals(network.Gateway);
+
+        // Another address answering with the router's MAC. Keep it apart from the router itself.
+        if (!isGateway && gatewayMac != null && hit.Mac != null && hit.Mac.Equals(gatewayMac))
+        {
+            AddWarning("Another address uses the router's MAC address",
+                $"{hit.Ip} answers with the router's MAC address ({mac}). This is a typical sign of ARP spoofing, where another " +
+                "device pretends to be the router to read your traffic. Some routers do it on purpose for a second address; if yours " +
+                "doesn't, find the device and remove it from the network.");
+            var twin = Devices.FirstOrDefault(d => d.Ip == hit.Ip.ToString() && d.Mac == "");
+            if (twin == null) { twin = new Device(hit.Ip) { NetworkId = network.Id }; Add(twin); }
+            twin.IsOnline = true;
+            twin.LastSeen = DateTime.Now;
+            if (hit.LatencyMs != null) twin.AddSample(hit.LatencyMs);
+            return twin;
+        }
+
         var device = (mac != "" ? Devices.FirstOrDefault(d => d.Mac == mac) : null)
             ?? Devices.FirstOrDefault(d => d.Ip == hit.Ip.ToString() && (d.Mac == "" || mac == ""));
 
@@ -271,16 +500,43 @@ public sealed class MainViewModel : ObservableObject
         {
             device = new Device(hit.Ip) { NetworkId = network.Id, Physical = hit.Mac, IsNew = markNew };
             Add(device);
+            if (markNew) added.Add(device);
         }
 
         device.Address = hit.Ip;
         if (hit.Mac != null) device.Physical = hit.Mac;
         if (vendor != "") device.Vendor = vendor;
-        device.IsGateway = network.Gateway != null && hit.Ip.Equals(network.Gateway);
+        device.IsGateway = isGateway;
         device.IsOnline = true;
         device.LastSeen = DateTime.Now;
         if (hit.LatencyMs != null) device.AddSample(hit.LatencyMs);
         return device;
+    }
+
+    void CheckGatewayMac(LocalNetwork network, PhysicalAddress? mac)
+    {
+        if (mac == null) return;
+        string now = IpUtil.FormatMac(mac);
+        if (settings.GatewayMacs.TryGetValue(network.Id, out var before) && before != now)
+        {
+            AddWarning("The router's MAC address changed",
+                $"The router at {network.Gateway} used to have MAC address {before}, now it is {now}. That is expected if you " +
+                "replaced or reset the router. If you didn't, another device may be pretending to be the router (ARP spoofing).");
+        }
+        if (before != now)
+        {
+            settings.GatewayMacs[network.Id] = now;
+            settings.Save();
+        }
+    }
+
+    public int WarningCount => Warnings.Count;
+
+    void AddWarning(string title, string detail)
+    {
+        if (Warnings.Any(w => w.Detail == detail)) return;
+        Warnings.Add(new Warning(title, detail));
+        if (settings.NotifyWarnings) Notify?.Invoke(title, detail, null);
     }
 
     void Add(Device d)
@@ -293,6 +549,11 @@ public sealed class MainViewModel : ObservableObject
     void DeviceChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(Device.IsOnline) or nameof(Device.IsNew)) UpdateCounts();
+        if (e.PropertyName == nameof(Device.IsOnline) && sender is Device { Watch: true } d && monitoringReady)
+        {
+            if (d.IsOnline) Notify?.Invoke($"{d.DisplayName} is back online", d.Ip, d);
+            else Notify?.Invoke($"{d.DisplayName} went offline", $"Last seen {d.LastSeen:HH:mm}", d);
+        }
     }
 
     // ---- Live latency ----
@@ -319,6 +580,32 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
+    // ---- Uptime history ----
+
+    void ClockTick()
+    {
+        foreach (var d in Devices) d.RefreshStatus();
+        MarkHistory();
+        // Write to disk every 5 minutes.
+        if (++clockTicks % 10 == 0) history.Save();
+    }
+
+    void MarkHistory()
+    {
+        if (selectedNetwork == null) return;
+        var now = DateTime.Now;
+        history.Mark(HistoryStore.CoverageKey(selectedNetwork.Id), now);
+        foreach (var d in Devices.Where(d => d.IsOnline && d.Mac != ""))
+            history.Mark(d.NetworkId + "|" + d.Key, now);
+        if (selectedDevice != null) LoadHistory(selectedDevice);
+    }
+
+    void LoadHistory(Device d)
+    {
+        if (selectedNetwork == null) return;
+        d.SetHistory(history.Get(d.NetworkId + "|" + d.Key), history.Get(HistoryStore.CoverageKey(selectedNetwork.Id)));
+    }
+
     // ---- List, search and counts ----
 
     string search = "";
@@ -336,12 +623,12 @@ public sealed class MainViewModel : ObservableObject
         if (showOnlyNew && !d.IsNew) return false;
         if (!showOffline && !d.IsOnline) return false;
         if (search == "") return true;
-        return new[] { d.DisplayName, d.Ip, d.Mac, d.Vendor, d.Hostname, d.MdnsName, d.ServicesText }
+        return new[] { d.DisplayName, d.Ip, d.Mac, d.Vendor, d.Hostname, d.MdnsName, d.UpnpName, d.Model, d.NetbiosName, d.ServicesText }
             .Any(s => s.Contains(search, StringComparison.OrdinalIgnoreCase));
     }
 
     int onlineCount, totalCount, newCount;
-    public int OnlineCount { get => onlineCount; set => Set(ref onlineCount, value); }
+    public int OnlineCount { get => onlineCount; set { if (Set(ref onlineCount, value)) OnPropertyChanged(nameof(TrayText)); } }
     public int TotalCount { get => totalCount; set => Set(ref totalCount, value); }
     public int NewCount { get => newCount; set { if (Set(ref newCount, value)) OnPropertyChanged(nameof(NewText)); } }
 
@@ -373,9 +660,17 @@ public sealed class MainViewModel : ObservableObject
             EditName = value?.CustomName ?? "";
             OnPropertyChanged(nameof(HasSelection));
             if (value is { IsNew: true }) value.IsNew = false;
+            if (value != null) LoadHistory(value);
         }
     }
     public bool HasSelection => selectedDevice != null;
+
+    // Finds a device again from a notification, which may refer to an older object.
+    public void Select(Device? d)
+    {
+        if (d == null) return;
+        SelectedDevice = Devices.Contains(d) ? d : Devices.FirstOrDefault(x => x.Key == d.Key);
+    }
 
     string editName = "";
     public string EditName { get => editName; set => Set(ref editName, value); }
@@ -389,11 +684,20 @@ public sealed class MainViewModel : ObservableObject
         Show(editName == "" ? "Name cleared" : "Name saved");
     }
 
+    // Saves right away when the watch box is ticked.
+    public void SaveWatch()
+    {
+        Save();
+        if (selectedDevice != null)
+            Show(selectedDevice.Watch ? $"You'll be notified when {selectedDevice.DisplayName} goes offline or comes back" : "Stopped watching");
+    }
+
     void Forget()
     {
         var d = selectedDevice;
         if (d == null || d.IsOnline) return;
         known.Remove(d.NetworkId + "|" + d.Key);
+        history.Remove(d.NetworkId + "|" + d.Key);
         d.PropertyChanged -= DeviceChanged;
         Devices.Remove(d);
         SelectedDevice = null;
@@ -407,6 +711,7 @@ public sealed class MainViewModel : ObservableObject
         if (d == null) return;
         d.IsPortScanning = true;
         d.PortStatus = "Checking common ports…";
+        d.PortWarning = "";
         d.OpenPorts.Clear();
         CommandManager.InvalidateRequerySuggested();
         try
@@ -414,6 +719,10 @@ public sealed class MainViewModel : ObservableObject
             var open = await PortScanner.ScanAsync(d.Address, CancellationToken.None);
             foreach (var p in open) d.OpenPorts.Add(p);
             d.PortStatus = open.Count == 0 ? "No common ports are open" : "";
+            var risky = open.Where(p => RiskyPorts.ContainsKey(p.Port)).ToList();
+            d.PortWarning = risky.Count == 0 ? "" :
+                string.Join("\n", risky.Select(p => $"Port {p.Port} ({p.Name}): {RiskyPorts[p.Port]}.")) +
+                "\nTurn it off if you don't use it, and never forward it to the internet in the router.";
         }
         finally
         {
@@ -464,14 +773,14 @@ public sealed class MainViewModel : ObservableObject
 
         static string Cell(string s) => "\"" + s.Replace("\"", "\"\"") + "\"";
         var sb = new StringBuilder();
-        sb.AppendLine("Name,IP,MAC,Vendor,Hostname,mDNS name,Services,Online,Latency (ms),Packet loss,First seen,Last seen");
+        sb.AppendLine("Name,IP,MAC,Vendor,Model,Hostname,mDNS name,UPnP name,NetBIOS name,Services,Online,Latency (ms),Packet loss,First seen,Last seen");
         foreach (var d in Devices.OrderBy(d => d.SortKey))
         {
             sb.AppendLine(string.Join(",", new[]
             {
-                Cell(d.DisplayName), Cell(d.Ip), Cell(d.Mac), Cell(d.Vendor), Cell(d.Hostname), Cell(d.MdnsName),
-                Cell(d.ServicesText), d.IsOnline ? "yes" : "no", d.LatencyMs?.ToString() ?? "", Cell(d.LossText),
-                Cell(d.FirstSeen.ToString("yyyy-MM-dd HH:mm")), Cell(d.LastSeen.ToString("yyyy-MM-dd HH:mm")),
+                Cell(d.DisplayName), Cell(d.Ip), Cell(d.Mac), Cell(d.Vendor), Cell(d.Model), Cell(d.Hostname), Cell(d.MdnsName),
+                Cell(d.UpnpName), Cell(d.NetbiosName), Cell(d.ServicesText), d.IsOnline ? "yes" : "no", d.LatencyMs?.ToString() ?? "",
+                Cell(d.LossText), Cell(d.FirstSeen.ToString("yyyy-MM-dd HH:mm")), Cell(d.LastSeen.ToString("yyyy-MM-dd HH:mm")),
             }));
         }
         try

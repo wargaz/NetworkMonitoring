@@ -13,6 +13,10 @@ public sealed class KnownDevice
     public string Hostname { get; set; } = "";
     public string MdnsName { get; set; } = "";
     public string Vendor { get; set; } = "";
+    public string UpnpName { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string NetbiosName { get; set; } = "";
+    public bool Watch { get; set; }
     public DateTime FirstSeen { get; set; }
     public DateTime LastSeen { get; set; }
 }

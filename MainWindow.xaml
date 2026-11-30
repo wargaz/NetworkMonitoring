@@ -5,7 +5,7 @@
         x:Name="Root"
         Title="Network Monitoring"
         Icon="network_icon.ico"
-        Width="1200" Height="780" MinWidth="940" MinHeight="560"
+        Width="1240" Height="840" MinWidth="1000" MinHeight="620"
         WindowStartupLocation="CenterScreen"
         KeyDown="Window_KeyDown">
 
@@ -70,39 +70,144 @@
                         <TextBlock Text="Export" Margin="8,0,0,0" />
                     </StackPanel>
                 </Button>
+                <Button Margin="8,0,0,0" Click="Settings_Click" ToolTip="Settings">
+                    <TextBlock Style="{StaticResource Icon}" Text="&#xE713;" Margin="0,2" />
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Keep running in the tray when the window is closed" IsCheckable="True" IsChecked="{Binding KeepInTray}" />
+                            <MenuItem Header="Start with Windows (in the tray)" IsCheckable="True" IsChecked="{Binding StartWithWindows}" />
+                            <Separator />
+                            <MenuItem Header="Notify me about new devices" IsCheckable="True" IsChecked="{Binding NotifyNewDevices}" />
+                            <MenuItem Header="Notify me when the internet goes down or comes back" IsCheckable="True" IsChecked="{Binding NotifyInternet}" />
+                            <MenuItem Header="Notify me about security warnings" IsCheckable="True" IsChecked="{Binding NotifyWarnings}" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
             </StackPanel>
         </Grid>
 
         <!-- Summary -->
         <Grid Grid.Row="1" Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="0.8*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="1.6*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="1.2*" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="2*" />
             </Grid.ColumnDefinitions>
 
+            <!-- Devices -->
             <Border Style="{StaticResource Card}" Padding="16,12">
                 <StackPanel>
-                    <TextBlock Text="Online now" Style="{StaticResource Caption}" />
+                    <TextBlock Text="Devices online" Style="{StaticResource Caption}" />
                     <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                         <Ellipse Width="10" Height="10" Fill="{DynamicResource SystemFillColorSuccessBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding OnlineCount}" FontSize="24" FontWeight="SemiBold" Margin="8,0,0,0" />
+                        <TextBlock Text="{Binding OnlineCount}" FontSize="28" FontWeight="SemiBold" Margin="8,0,0,0" />
                     </StackPanel>
+                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap">
+                        <Run Text="{Binding TotalCount, Mode=OneWay}" /><Run Text=" known on this network" />
+                    </TextBlock>
                 </StackPanel>
             </Border>
+
+            <!-- Internet -->
             <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="140" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel DataContext="{Binding Internet}">
+                        <TextBlock Text="Internet" Style="{StaticResource Caption}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <Ellipse Width="10" Height="10" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Level}" Value="1">
+                                                <Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Level}" Value="2">
+                                                <Setter Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" Margin="8,0,0,0" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding OutageText}" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   ToolTip="{Binding OutageList}" />
+                    </StackPanel>
+                    <Grid Grid.Column="1" Margin="12,0,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Button HorizontalAlignment="Right" Padding="8,3" Command="{Binding TraceInternetCommand}"
+                                ToolTip="Show every router between this computer and the internet">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE774;" FontSize="12" />
+                                <TextBlock Text="Trace route" Margin="6,0,0,0" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                        <controls:Sparkline Grid.Row="1" MinHeight="30" Margin="0,8,0,0" Values="{Binding Internet.History}"
+                                            Stroke="{DynamicResource AccentFillColorDefaultBrush}"
+                                            LossBrush="{DynamicResource SystemFillColorCriticalBrush}"
+                                            ToolTip="Latency to the internet, last 5 minutes" />
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- Wi-Fi or cable -->
+            <Border Grid.Column="4" Style="{StaticResource Card}" Padding="16,12">
                 <StackPanel>
-                    <TextBlock Text="Known devices" Style="{StaticResource Caption}" />
-                    <TextBlock Text="{Binding TotalCount}" FontSize="24" FontWeight="SemiBold" Margin="0,2,0,0" />
+                    <TextBlock>
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                <Setter Property="Text" Value="Connection" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsWifi}" Value="True">
+                                        <Setter Property="Text" Value="Wi-Fi" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock FontSize="16">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+                                    <Setter Property="Text" Value="&#xE839;" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsWifi}" Value="True">
+                                            <Setter Property="Text" Value="&#xE701;" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding ConnectionTitle}" FontSize="18" FontWeight="SemiBold" Margin="8,0,0,0" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <ProgressBar Maximum="100" Value="{Binding Signal}" Margin="0,8,0,0"
+                                 Visibility="{Binding IsWifi, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding ConnectionDetail}" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding ConnectionExtra}" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding ConnectionExtra, Converter={StaticResource EmptyToCollapsed}}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="4" Style="{StaticResource Card}" Padding="16,12">
+
+            <!-- Scan status -->
+            <Border Grid.Column="6" Style="{StaticResource Card}" Padding="16,12">
                 <Grid>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="Status" Style="{StaticResource Caption}" />
-                        <TextBlock Text="{Binding ScanText}" FontSize="16" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" />
+                    <StackPanel>
+                        <TextBlock Text="Scan" Style="{StaticResource Caption}" />
+                        <TextBlock Text="{Binding ScanText}" FontSize="16" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        <TextBlock Text="Rescans every 3 minutes" Style="{StaticResource Caption}" Margin="0,4,0,0" />
                     </StackPanel>
                     <ProgressBar VerticalAlignment="Bottom" Margin="0,0,0,-4" Maximum="1" Value="{Binding Progress}"
                                  Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisibility}}" />
@@ -110,8 +215,35 @@
             </Border>
         </Grid>
 
-        <!-- New device notice -->
-        <Border Grid.Row="2" Margin="0,12,0,0" CornerRadius="8" Padding="16,10" BorderThickness="1"
+        <!-- Notices -->
+        <StackPanel Grid.Row="2">
+        <Border Margin="0,12,0,0" CornerRadius="8" Padding="16,12" BorderThickness="1"
+                Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                Visibility="{Binding WarningCount, Converter={StaticResource EmptyToCollapsed}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" FontSize="16" VerticalAlignment="Top" Margin="0,2,0,0"
+                           Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
+                <ItemsControl Grid.Column="1" Margin="12,0" ItemsSource="{Binding Warnings}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="0,0,0,6">
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Style="{StaticResource Secondary}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Grid.Column="2" Content="Dismiss" VerticalAlignment="Top" Command="{Binding DismissWarningsCommand}" />
+            </Grid>
+        </Border>
+
+        <Border Margin="0,12,0,0" CornerRadius="8" Padding="16,10" BorderThickness="1"
                 Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}"
                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 Visibility="{Binding NewCount, Converter={StaticResource EmptyToCollapsed}}">
@@ -129,6 +261,7 @@
                 </StackPanel>
             </Grid>
         </Border>
+        </StackPanel>
 
         <!-- Devices and details -->
         <Grid Grid.Row="3" Margin="0,12,0,0">
@@ -291,6 +424,8 @@
                                     <TextBlock Style="{StaticResource Icon}" Text="&#xE74E;" />
                                 </Button>
                             </Grid>
+                            <CheckBox Margin="0,10,0,0" IsChecked="{Binding Watch}" Click="Watch_Click"
+                                      Content="Notify me when it goes offline or comes back" />
 
                             <!-- Latency -->
                             <Border Margin="0,20,0,0" Padding="14" CornerRadius="8" BorderThickness="1"
@@ -312,20 +447,51 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Uptime -->
+                            <Border Margin="0,12,0,0" Padding="14" CornerRadius="8" BorderThickness="1"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    Background="{DynamicResource SubtleFillColorTertiaryBrush}">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock Text="Last 24 hours" Style="{StaticResource Caption}" />
+                                        <TextBlock Text="{Binding UptimeDayText}" HorizontalAlignment="Right" Style="{StaticResource Caption}" />
+                                    </Grid>
+                                    <controls:Timeline Height="14" Margin="0,4,0,0" Span="1.00:00:00"
+                                                       Sessions="{Binding OnlineSessions}" Coverage="{Binding CoverageSessions}" Version="{Binding HistoryVersion}"
+                                                       OnlineBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                                                       OfflineBrush="{DynamicResource SystemFillColorCriticalBrush}"
+                                                       EmptyBrush="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    <Grid Margin="0,12,0,0">
+                                        <TextBlock Text="Last 7 days" Style="{StaticResource Caption}" />
+                                        <TextBlock Text="{Binding UptimeWeekText}" HorizontalAlignment="Right" Style="{StaticResource Caption}" />
+                                    </Grid>
+                                    <controls:Timeline Height="14" Margin="0,4,0,0" Span="7.00:00:00"
+                                                       Sessions="{Binding OnlineSessions}" Coverage="{Binding CoverageSessions}" Version="{Binding HistoryVersion}"
+                                                       OnlineBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                                                       OfflineBrush="{DynamicResource SystemFillColorCriticalBrush}"
+                                                       EmptyBrush="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                               Text="Green: online. Red: offline while the app was watching. Grey: the app was not running." />
+                                </StackPanel>
+                            </Border>
+
                             <!-- Details -->
                             <Grid Margin="0,20,0,0">
                                 <Grid.Resources>
                                     <Style TargetType="TextBlock" x:Key="Value">
                                         <Setter Property="TextWrapping" Value="Wrap" />
-                                        <Setter Property="Margin" Value="0,0,0,10" />
+                                        <Setter Property="Margin" Value="16,0,0,10" />
                                     </Style>
                                 </Grid.Resources>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="110" />
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
@@ -351,23 +517,24 @@
                                     <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12" />
                                 </Button>
 
-                                <TextBlock Grid.Row="2" Text="Manufacturer" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Vendor}" Style="{StaticResource Value}" />
-
-                                <TextBlock Grid.Row="3" Text="Hostname" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Hostname}" Style="{StaticResource Value}" />
-
-                                <TextBlock Grid.Row="4" Text="Announces as" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding MdnsName}" Style="{StaticResource Value}" />
-
-                                <TextBlock Grid.Row="5" Text="Services" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding ServicesText}" Style="{StaticResource Value}" />
-
-                                <TextBlock Grid.Row="6" Text="First seen" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding FirstSeen, Converter={StaticResource Date}}" Style="{StaticResource Value}" />
-
-                                <TextBlock Grid.Row="7" Text="Last seen" Style="{StaticResource Secondary}" />
-                                <TextBlock Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding LastSeen, Converter={StaticResource Date}}" Style="{StaticResource Value}" />
+                                <TextBlock Grid.Row="2" Text="Manufacturer" Style="{StaticResource Secondary}" Visibility="{Binding Vendor, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Vendor}" Style="{StaticResource Value}" Visibility="{Binding Vendor, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="3" Text="Model" Style="{StaticResource Secondary}" Visibility="{Binding Model, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Model}" Style="{StaticResource Value}" Visibility="{Binding Model, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="4" Text="UPnP name" Style="{StaticResource Secondary}" Visibility="{Binding UpnpName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding UpnpName}" Style="{StaticResource Value}" Visibility="{Binding UpnpName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="5" Text="Computer name" Style="{StaticResource Secondary}" Visibility="{Binding NetbiosName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding NetbiosName}" Style="{StaticResource Value}" Visibility="{Binding NetbiosName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="6" Text="Hostname" Style="{StaticResource Secondary}" Visibility="{Binding Hostname, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Hostname}" Style="{StaticResource Value}" Visibility="{Binding Hostname, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="7" Text="Announces as" Style="{StaticResource Secondary}" Visibility="{Binding MdnsName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding MdnsName}" Style="{StaticResource Value}" Visibility="{Binding MdnsName, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="8" Text="Services" Style="{StaticResource Secondary}" Visibility="{Binding ServicesText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="8" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding ServicesText}" Style="{StaticResource Value}" Visibility="{Binding ServicesText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="9" Text="First seen" Style="{StaticResource Secondary}" />
+                                <TextBlock Grid.Row="9" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding FirstSeen, Converter={StaticResource Date}}" Style="{StaticResource Value}" />
+                                <TextBlock Grid.Row="10" Text="Last seen" Style="{StaticResource Secondary}" />
+                                <TextBlock Grid.Row="10" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding LastSeen, Converter={StaticResource Date}}" Style="{StaticResource Value}" />
                             </Grid>
 
                             <!-- Actions -->
@@ -386,6 +553,13 @@
                                         <TextBlock Text="Wake up" Margin="8,0,0,0" />
                                     </StackPanel>
                                 </Button>
+                                <Button Margin="0,0,8,8" Command="{Binding DataContext.TraceCommand, ElementName=Root}"
+                                        ToolTip="Show every router between this computer and the device">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE774;" />
+                                        <TextBlock Text="Trace route" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Margin="0,0,8,8" Command="{Binding DataContext.ForgetCommand, ElementName=Root}"
                                         ToolTip="Remove this offline device from the list"
                                         Visibility="{Binding IsOnline, Converter={StaticResource BoolToVisibility}, ConverterParameter=invert}">
@@ -401,6 +575,20 @@
                                          Visibility="{Binding IsPortScanning, Converter={StaticResource BoolToVisibility}}" />
                             <TextBlock Text="{Binding PortStatus}" Style="{StaticResource Secondary}" Margin="0,8,0,0"
                                        Visibility="{Binding PortStatus, Converter={StaticResource EmptyToCollapsed}}" />
+                            <Border Margin="0,8,0,4" Padding="12,10" CornerRadius="6" BorderThickness="1"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                                    Visibility="{Binding PortWarning, Converter={StaticResource EmptyToCollapsed}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" VerticalAlignment="Top" Margin="0,2,10,0"
+                                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding PortWarning}" TextWrapping="Wrap" />
+                                </Grid>
+                            </Border>
                             <ItemsControl ItemsSource="{Binding OpenPorts}" Margin="0,4,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
