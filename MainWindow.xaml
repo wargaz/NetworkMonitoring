@@ -384,9 +384,30 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Border Width="56" Height="56" CornerRadius="28" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
-                                    <TextBlock Style="{StaticResource Icon}" Text="{Binding Glyph}" FontSize="26" HorizontalAlignment="Center" />
-                                </Border>
+                                <Button Click="DeviceIcon_Click" ToolTip="Change icon" Cursor="Hand" Padding="0" BorderThickness="0" Background="Transparent">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Grid>
+                                                <Border x:Name="Circle" Width="56" Height="56" CornerRadius="28" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="{Binding Glyph}" FontSize="26" HorizontalAlignment="Center" />
+                                                </Border>
+                                                <Border x:Name="Badge" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-2,-2"
+                                                        Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" Opacity="0">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE70F;" FontSize="11" HorizontalAlignment="Center" />
+                                                </Border>
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Circle" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                                                    <Setter TargetName="Badge" Property="Opacity" Value="1" />
+                                                </Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                    <Setter TargetName="Badge" Property="Opacity" Value="1" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
                                 <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding DisplayName}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <StackPanel Orientation="Horizontal" Margin="0,2,0,0">

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using NetworkMonitoring.Models;
 using NetworkMonitoring.ViewModels;
 
 namespace NetworkMonitoring;
@@ -77,6 +78,43 @@ public partial class MainWindow : Window
         menu.PlacementTarget = button;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         vm.RefreshAutostart();
+        menu.IsOpen = true;
+    }
+
+    // The order the icons are offered in when you click the device's icon.
+    static readonly DeviceKind[] IconChoices =
+    [
+        DeviceKind.Computer, DeviceKind.Laptop, DeviceKind.Phone, DeviceKind.Tablet,
+        DeviceKind.Media, DeviceKind.Speaker, DeviceKind.GameConsole, DeviceKind.Printer,
+        DeviceKind.Camera, DeviceKind.SmartHome, DeviceKind.Server, DeviceKind.Router,
+        DeviceKind.AccessPoint, DeviceKind.Unknown,
+    ];
+
+    void DeviceIcon_Click(object sender, RoutedEventArgs e)
+    {
+        var device = vm.SelectedDevice;
+        if (device == null) return;
+
+        var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var kind in IconChoices)
+        {
+            var item = new MenuItem
+            {
+                Header = Device.LabelFor(kind),
+                Icon = new TextBlock { Text = Device.GlyphFor(kind), Style = (Style)FindResource("Icon"), FontSize = 16 },
+                IsChecked = device.CustomKind == kind,
+            };
+            item.Click += (_, _) => vm.SetIcon(kind);
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var auto = new MenuItem
+        {
+            Header = $"Automatic ({Device.LabelFor(device.GuessedKind)})",
+            IsChecked = device.CustomKind == null,
+        };
+        auto.Click += (_, _) => vm.SetIcon(null);
+        menu.Items.Add(auto);
         menu.IsOpen = true;
     }
 

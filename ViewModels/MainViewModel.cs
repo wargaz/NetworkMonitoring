@@ -685,6 +685,14 @@ public sealed class MainViewModel : ObservableObject
     }
 
     // Saves right away when the watch box is ticked.
+    public void SetIcon(DeviceKind? kind)
+    {
+        var d = selectedDevice;
+        if (d == null) return;
+        d.CustomKind = kind;
+        Save();
+    }
+
     public void SaveWatch()
     {
         Save();

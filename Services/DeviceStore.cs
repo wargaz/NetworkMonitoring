@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using NetworkMonitoring.Models;
 
 namespace NetworkMonitoring.Services;
 
@@ -17,6 +18,7 @@ public sealed class KnownDevice
     public string Model { get; set; } = "";
     public string NetbiosName { get; set; } = "";
     public bool Watch { get; set; }
+    public DeviceKind? Icon { get; set; }
     public DateTime FirstSeen { get; set; }
     public DateTime LastSeen { get; set; }
 }

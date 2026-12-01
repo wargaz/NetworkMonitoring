@@ -6,7 +6,8 @@ using NetworkMonitoring.Services;
 
 namespace NetworkMonitoring.Models;
 
-public enum DeviceKind { Unknown, Router, Computer, Phone, Media, Printer, SmartHome, Server }
+// New kinds go at the end: devices.json stores the number.
+public enum DeviceKind { Unknown, Router, Computer, Phone, Media, Printer, SmartHome, Server, Laptop, Tablet, Speaker, GameConsole, Camera, AccessPoint }
 
 public sealed class Device : ObservableObject
 {
@@ -124,25 +125,61 @@ public sealed class Device : ObservableObject
     }
 
     public DeviceKind Kind { get; private set; }
-    public string Glyph => Kind switch
+    public string Glyph => GlyphFor(Kind);
+
+    // The icon the user picked, or null to guess it from names and services.
+    DeviceKind? customKind;
+    public DeviceKind? CustomKind
     {
-        DeviceKind.Router => "\uE968",
-        DeviceKind.Computer => "\uE977",
-        DeviceKind.Phone => "\uE8EA",
-        DeviceKind.Media => "\uE7F4",
-        DeviceKind.Printer => "\uE749",
-        DeviceKind.SmartHome => "\uEA80",
-        DeviceKind.Server => "\uE839",
-        _ => "\uE9CE",
+        get => customKind;
+        set { customKind = value; Refresh(); }
+    }
+    public DeviceKind GuessedKind => GuessKind();
+
+    public static string GlyphFor(DeviceKind kind) => kind switch
+    {
+        DeviceKind.Router => "",
+        DeviceKind.Computer => "",
+        DeviceKind.Laptop => "",
+        DeviceKind.Phone => "",
+        DeviceKind.Tablet => "",
+        DeviceKind.Media => "",
+        DeviceKind.Speaker => "",
+        DeviceKind.GameConsole => "",
+        DeviceKind.Printer => "",
+        DeviceKind.Camera => "",
+        DeviceKind.SmartHome => "",
+        DeviceKind.Server => "",
+        DeviceKind.AccessPoint => "",
+        _ => "",
+    };
+
+    public static string LabelFor(DeviceKind kind) => kind switch
+    {
+        DeviceKind.Router => "Router",
+        DeviceKind.Computer => "Computer",
+        DeviceKind.Laptop => "Laptop",
+        DeviceKind.Phone => "Phone",
+        DeviceKind.Tablet => "Tablet",
+        DeviceKind.Media => "TV and media",
+        DeviceKind.Speaker => "Speaker",
+        DeviceKind.GameConsole => "Game console",
+        DeviceKind.Printer => "Printer",
+        DeviceKind.Camera => "Camera",
+        DeviceKind.SmartHome => "Smart home",
+        DeviceKind.Server => "Server or NAS",
+        DeviceKind.AccessPoint => "Access point",
+        _ => "Unknown",
     };
 
     void Refresh()
     {
-        Kind = GuessKind();
+        Kind = customKind ?? GuessKind();
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(Kind));
         OnPropertyChanged(nameof(Glyph));
+        OnPropertyChanged(nameof(CustomKind));
     }
 
     // Some devices announce a serial number instead of a name, e.g. "A124AF83A926A9A2-00000000A99A4227".
@@ -311,7 +348,7 @@ public sealed class Device : ObservableObject
     {
         Key = Key, NetworkId = NetworkId, Ip = Ip, Mac = Mac, CustomName = customName,
         Hostname = hostname, MdnsName = mdnsName, Vendor = vendor, FirstSeen = firstSeen, LastSeen = lastSeen,
-        UpnpName = upnpName, Model = model, NetbiosName = netbiosName, Watch = watch,
+        UpnpName = upnpName, Model = model, NetbiosName = netbiosName, Watch = watch, Icon = customKind,
     };
 
     public static Device FromKnown(KnownDevice k)
@@ -327,6 +364,7 @@ public sealed class Device : ObservableObject
             Model = k.Model ?? "",
             NetbiosName = k.NetbiosName ?? "",
             Watch = k.Watch,
+            CustomKind = k.Icon,
             FirstSeen = k.FirstSeen,
             LastSeen = k.LastSeen,
         };
