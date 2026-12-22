@@ -46,7 +46,7 @@ dotnet run -c Release
 To build a single exe that runs without .NET installed:
 
 ```powershell
-dotnet publish NetworkMonitoring.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o publish
+dotnet publish NetworkMonitoring.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o publish
 ```
 
 ## Where data is kept

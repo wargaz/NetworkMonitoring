@@ -14,7 +14,14 @@
     <Version>2.0.0</Version>
     <!-- The Fluent (Windows 11) theme API is still marked experimental. -->
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <!-- The app sits in the tray all day, so prefer low memory use over speed. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Keep Windows Forms out of the global usings so its types don't clash with WPF's. -->

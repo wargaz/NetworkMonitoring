@@ -57,6 +57,7 @@ public partial class MainWindow : Window
             // Keep watching from the tray.
             e.Cancel = true;
             Hide();
+            Dispatcher.BeginInvoke(Services.Memory.Trim, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             if (!vm.TrayHintShown)
             {
                 vm.TrayHintShown = true;
