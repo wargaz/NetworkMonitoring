@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using NetworkMonitoring.Models;
 using NetworkMonitoring.ViewModels;
 
@@ -29,6 +31,22 @@ public partial class MainWindow : Window
 
         Closing += Window_Closing;
     }
+
+    // The close button already hides the window in the tray, so minimize and maximize are removed.
+    // ResizeMode can't be used for this, because it would also stop the window from being resized.
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        const int GWL_STYLE = -16, WS_MINIMIZEBOX = 0x20000, WS_MAXIMIZEBOX = 0x10000;
+        var handle = new WindowInteropHelper(this).Handle;
+        SetWindowLong(handle, GWL_STYLE, GetWindowLong(handle, GWL_STYLE) & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowLong(IntPtr window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    static extern int SetWindowLong(IntPtr window, int index, int value);
 
     public void StartMonitoring() => vm.Start();
 
