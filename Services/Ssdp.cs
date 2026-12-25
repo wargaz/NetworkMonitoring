@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace NetworkMonitoring.Services;
@@ -12,7 +13,8 @@ public sealed record UpnpInfo(string FriendlyName, string Manufacturer, string M
 // a link to a small XML file that holds their real name and model.
 public static class Ssdp
 {
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 256 * 1024 };
+    // No redirects: a device must not be able to send this computer to some other address.
+    static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 256 * 1024 };
 
     // Key: IPv4 address as text.
     public static async Task<Dictionary<string, UpnpInfo>> DiscoverAsync(IPAddress local, CancellationToken ct)
@@ -77,10 +79,15 @@ public static class Ssdp
         try
         {
             string xml = await Http.GetStringAsync(url, ct);
-            var doc = XDocument.Parse(xml);
+            using var reader = XmlReader.Create(new System.IO.StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+            var doc = XDocument.Load(reader);
             var device = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "device");
             if (device == null) return null;
-            string Get(string name) => device.Elements().FirstOrDefault(e => e.Name.LocalName == name)?.Value.Trim() ?? "";
+            string Get(string name)
+            {
+                string text = device.Elements().FirstOrDefault(e => e.Name.LocalName == name)?.Value.Trim() ?? "";
+                return text.Length > 100 ? text[..100] : text;
+            }
             var info = new UpnpInfo(Get("friendlyName"), Get("manufacturer"), Get("modelName"));
             return info.FriendlyName == "" && info.Model == "" ? null : info;
         }

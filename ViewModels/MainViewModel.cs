@@ -44,9 +44,19 @@ public sealed class MainViewModel : ObservableObject
     readonly DispatcherTimer pingTimer, rescanTimer, clockTimer, messageTimer, internetTimer;
     CancellationTokenSource? scanCts;
     bool pinging;
+    // Every device stopped answering at once: most likely this computer lost its own connection.
+    bool linkLost;
+    // The network list is being rebuilt, or the app (not the user) is picking a network.
+    bool refreshingNetworks, autoSelecting, pickedByUser;
+    // New devices not announced yet. Kept between scans, so a stopped scan does not lose them.
+    readonly List<Device> added = new();
     // Watched devices only notify once a full scan of this network has settled who is online.
     bool monitoringReady;
     int clockTicks;
+    // Warnings the user has dismissed. They stay quiet until the app restarts.
+    readonly HashSet<string> dismissed = new();
+    // Limits how many pings are under way at once on networks with hundreds of devices.
+    readonly SemaphoreSlim pingSlots = new(64);
 
     public ObservableCollection<LocalNetwork> Networks { get; } = new();
     public ObservableCollection<Device> Devices { get; } = new();
@@ -77,6 +87,7 @@ public sealed class MainViewModel : ObservableObject
         known = DeviceStore.Load()
             .GroupBy(k => k.NetworkId + "|" + k.Key)
             .ToDictionary(g => g.Key, g => g.Last());
+        settings.ScannedNetworks ??= known.Values.Select(k => k.NetworkId).ToHashSet();
 
         DevicesView = (ListCollectionView)CollectionViewSource.GetDefaultView(Devices);
         DevicesView.CustomSort = new DeviceOrder();
@@ -100,7 +111,11 @@ public sealed class MainViewModel : ObservableObject
         ForgetCommand = new RelayCommand(Forget, () => SelectedDevice is { IsOnline: false });
         DismissNewCommand = new RelayCommand(DismissNew);
         ShowNewCommand = new RelayCommand(() => { ShowOnlyNew = true; });
-        DismissWarningsCommand = new RelayCommand(() => Warnings.Clear());
+        DismissWarningsCommand = new RelayCommand(() =>
+        {
+            foreach (var w in Warnings) dismissed.Add(w.Detail);
+            Warnings.Clear();
+        });
         TraceCommand = new RelayCommand(
             () => { if (selectedDevice != null) TraceWindow.Open(selectedDevice.Address, selectedDevice.DisplayName); },
             () => SelectedDevice is { IsSelf: false });
@@ -142,6 +157,7 @@ public sealed class MainViewModel : ObservableObject
         rescanTimer.Stop();
         clockTimer.Stop();
         internetTimer.Stop();
+        Internet.Stop();
         Save();
         history.Save();
         settings.Save();
@@ -199,6 +215,8 @@ public sealed class MainViewModel : ObservableObject
         get => selectedNetwork;
         set
         {
+            // Emptying the list makes the drop-down report "nothing selected". That is not a choice.
+            if (refreshingNetworks) return;
             if (value != null && value.Id == selectedNetwork?.Id)
             {
                 selectedNetwork = value;
@@ -209,6 +227,7 @@ public sealed class MainViewModel : ObservableObject
                 return;
             }
             Save();
+            pickedByUser = !autoSelecting;
             if (!Set(ref selectedNetwork, value)) return;
             Internet.Network = value;
             monitoringReady = false;
@@ -230,11 +249,20 @@ public sealed class MainViewModel : ObservableObject
         var found = LocalNetworks.Detect();
         string? currentId = selectedNetwork?.Id;
 
+        refreshingNetworks = true;
         Networks.Clear();
         foreach (var n in found) Networks.Add(n);
+        refreshingNetworks = false;
         OnPropertyChanged(nameof(HasNetworks));
 
-        SelectedNetwork = found.FirstOrDefault(n => n.Id == currentId) ?? found.FirstOrDefault();
+        // Stay on the current network, unless it was only a stand-in (a virtual adapter or one
+        // without a router) until the real one came up. The list has the best network first.
+        var best = found.FirstOrDefault();
+        var current = found.FirstOrDefault(n => n.Id == currentId);
+        bool standIn = current != null && !pickedByUser && (current.IsVirtual || current.Gateway == null);
+        autoSelecting = true;
+        SelectedNetwork = current == null || standIn ? best : current;
+        autoSelecting = false;
     }
 
     void LoadKnownDevices()
@@ -243,6 +271,8 @@ public sealed class MainViewModel : ObservableObject
         IsScanning = false;
         Progress = 0;
         ScanText = "";
+        linkLost = false;
+        added.Clear();
         foreach (var d in Devices) d.PropertyChanged -= DeviceChanged;
         Devices.Clear();
         SelectedDevice = null;
@@ -352,12 +382,18 @@ public sealed class MainViewModel : ObservableObject
         var cts = scanCts = new CancellationTokenSource();
         var ct = cts.Token;
         // A newer scan (or a network switch) makes this one stale. Stale scans must not touch the UI state.
-        bool Stale() => ct.IsCancellationRequested || scanCts != cts || selectedNetwork != network;
+        bool Stale() => ct.IsCancellationRequested || scanCts != cts || selectedNetwork?.Id != network.Id;
+        // A stopped scan must also release the Scan button and the automatic rescans.
+        bool Stopped()
+        {
+            if (!Stale()) return false;
+            if (scanCts == cts) { IsScanning = false; ScanText = "Scan stopped"; }
+            return true;
+        }
 
         // Devices count as "new" only once this network has been scanned before.
-        bool markNew = known.Values.Any(k => k.NetworkId == network.Id);
+        bool markNew = settings.ScannedNetworks!.Contains(network.Id);
         var seen = new HashSet<Device>();
-        var added = new List<Device>();
 
         IsScanning = !quiet;
         Progress = 0;
@@ -370,7 +406,7 @@ public sealed class MainViewModel : ObservableObject
         PhysicalAddress? gatewayMac = network.Gateway != null
             ? await Task.Run(() => Scanner.Arp(network.Gateway, network.Address))
             : null;
-        if (Stale()) return;
+        if (Stopped()) return;
         CheckGatewayMac(network, gatewayMac);
 
         var mdns = NameResolver.MdnsAsync(ct);
@@ -385,10 +421,10 @@ public sealed class MainViewModel : ObservableObject
                 ui.BeginInvoke(() =>
                 {
                     if (Stale()) return;
-                    var d = Found(network, hit, vendor, markNew, gatewayMac, added);
+                    var d = Found(network, hit, vendor, markNew, gatewayMac);
                     if (d != null) seen.Add(d);
                 });
-            }, progressReport, ct);
+            }, progressReport, quiet ? 32 : 128, ct);
         }
         catch (OperationCanceledException)
         {
@@ -398,13 +434,17 @@ public sealed class MainViewModel : ObservableObject
 
         // Let the last queued hits land before deciding who is gone.
         await ui.InvokeAsync(() => { }, DispatcherPriority.Background);
-        if (Stale()) return;
+        if (Stopped()) return;
 
-        foreach (var d in Devices.Where(d => !seen.Contains(d) && d.IsOnline && d.LatencyMs == null))
-            d.IsOnline = false;
+        // A scan that found nobody else says something about this computer, not about the devices.
+        if (!linkLost && seen.Count > 1)
+            foreach (var d in Devices.Where(d => !seen.Contains(d) && d.IsOnline && d.LatencyMs == null))
+                d.IsOnline = false;
 
         if (!quiet) ScanText = "Looking up names…";
         var names = await mdns;
+        var upnpNames = await upnp;
+        if (Stopped()) return;
         foreach (var d in Devices)
         {
             if (names.TryGetValue(d.Ip, out var info))
@@ -414,7 +454,6 @@ public sealed class MainViewModel : ObservableObject
             }
         }
 
-        var upnpNames = await upnp;
         foreach (var d in Devices)
         {
             if (!upnpNames.TryGetValue(d.Ip, out var info)) continue;
@@ -428,13 +467,14 @@ public sealed class MainViewModel : ObservableObject
         var lookups = Devices.Where(d => d.IsOnline && !d.IsSelf).Select(async d =>
         {
             var dns = d.Hostname == "" ? NameResolver.ReverseDnsAsync(d.Address) : Task.FromResult("");
-            var netbios = NetBios.NameAsync(d.Address, ct);
+            // Computer names rarely change, so background scans only ask devices without one.
+            var netbios = quiet && d.NetbiosName != "" ? Task.FromResult("") : NetBios.NameAsync(d.Address, ct);
             await Task.WhenAll(dns, netbios);
             if (dns.Result != "") d.Hostname = dns.Result;
             if (netbios.Result != "") d.NetbiosName = netbios.Result;
         });
         await Task.WhenAll(lookups);
-        if (Stale()) return;
+        if (Stopped()) return;
 
         IsScanning = false;
         Progress = 1;
@@ -442,6 +482,7 @@ public sealed class MainViewModel : ObservableObject
         UpdateCounts();
         MarkHistory();
         Save();
+        if (settings.ScannedNetworks.Add(network.Id)) settings.Save();
 
         if (added.Count > 0 && settings.NotifyNewDevices)
         {
@@ -451,6 +492,7 @@ public sealed class MainViewModel : ObservableObject
                 Notify?.Invoke($"{added.Count} new devices on your network",
                     string.Join(", ", added.Take(4).Select(d => d.DisplayName)) + (added.Count > 4 ? " and more" : ""), null);
         }
+        added.Clear();
         monitoringReady = true;
     }
 
@@ -473,7 +515,7 @@ public sealed class MainViewModel : ObservableObject
         return self;
     }
 
-    Device? Found(LocalNetwork network, ScanHit hit, string vendor, bool markNew, PhysicalAddress? gatewayMac, List<Device> added)
+    Device? Found(LocalNetwork network, ScanHit hit, string vendor, bool markNew, PhysicalAddress? gatewayMac)
     {
         string mac = IpUtil.FormatMac(hit.Mac);
         bool isGateway = network.Gateway != null && hit.Ip.Equals(network.Gateway);
@@ -507,6 +549,7 @@ public sealed class MainViewModel : ObservableObject
         if (hit.Mac != null) device.Physical = hit.Mac;
         if (vendor != "") device.Vendor = vendor;
         device.IsGateway = isGateway;
+        if (hit.LatencyMs == null) device.FoundWithoutPing();
         device.IsOnline = true;
         device.LastSeen = DateTime.Now;
         if (hit.LatencyMs != null) device.AddSample(hit.LatencyMs);
@@ -534,7 +577,7 @@ public sealed class MainViewModel : ObservableObject
 
     void AddWarning(string title, string detail)
     {
-        if (Warnings.Any(w => w.Detail == detail)) return;
+        if (dismissed.Contains(detail) || Warnings.Any(w => w.Detail == detail)) return;
         Warnings.Add(new Warning(title, detail));
         if (settings.NotifyWarnings) Notify?.Invoke(title, detail, null);
     }
@@ -567,10 +610,18 @@ public sealed class MainViewModel : ObservableObject
             // Online devices that answer ping get a sample every round. Offline ones are pinged too,
             // so they show up again as soon as they come back.
             var targets = Devices.Where(d => d.RespondsToPing || !d.IsOnline).ToList();
-            var results = await Task.WhenAll(targets.Select(d => Scanner.PingAsync(d.Address, 1000)));
+            var results = await Task.WhenAll(targets.Select(PingAsync));
+
+            // When all devices go silent in the same round, this computer (or the router) is cut off.
+            // Then nothing is known about the others, so don't call them offline.
+            var others = Enumerable.Range(0, targets.Count).Where(i => targets[i].IsOnline && !targets[i].IsSelf).ToList();
+            linkLost = others.Count >= 2 && others.All(i => results[i] == null);
+
             for (int i = 0; i < targets.Count; i++)
             {
                 var d = targets[i];
+                if (linkLost && !d.IsSelf && !d.IsGateway) continue;
+                if (!d.IsOnline && results[i] != null && !await IsStillAsync(d)) continue;
                 if (d.IsOnline || results[i] != null) d.AddSample(results[i]);
             }
         }
@@ -578,6 +629,21 @@ public sealed class MainViewModel : ObservableObject
         {
             pinging = false;
         }
+    }
+
+    async Task<long?> PingAsync(Device d)
+    {
+        await pingSlots.WaitAsync();
+        try { return await Scanner.PingAsync(d.Address, 1000); }
+        finally { pingSlots.Release(); }
+    }
+
+    // The router may have given an offline device's address to another one. Check who answers.
+    async Task<bool> IsStillAsync(Device d)
+    {
+        if (d.Physical == null || selectedNetwork is not { } network) return true;
+        var mac = await Task.Run(() => Scanner.Arp(d.Address, network.Address));
+        return mac == null || mac.Equals(d.Physical);
     }
 
     // ---- Uptime history ----
@@ -592,7 +658,7 @@ public sealed class MainViewModel : ObservableObject
 
     void MarkHistory()
     {
-        if (selectedNetwork == null) return;
+        if (selectedNetwork == null || linkLost) return;
         var now = DateTime.Now;
         history.Mark(HistoryStore.CoverageKey(selectedNetwork.Id), now);
         foreach (var d in Devices.Where(d => d.IsOnline && d.Mac != ""))
@@ -659,7 +725,8 @@ public sealed class MainViewModel : ObservableObject
             if (!Set(ref selectedDevice, value)) return;
             EditName = value?.CustomName ?? "";
             OnPropertyChanged(nameof(HasSelection));
-            if (value is { IsNew: true }) value.IsNew = false;
+            // While only new devices are shown, clearing the mark would make the clicked one vanish.
+            if (value is { IsNew: true } && !showOnlyNew) value.IsNew = false;
             if (value != null) LoadHistory(value);
         }
     }
@@ -684,7 +751,6 @@ public sealed class MainViewModel : ObservableObject
         Show(editName == "" ? "Name cleared" : "Name saved");
     }
 
-    // Saves right away when the watch box is ticked.
     public void SetIcon(DeviceKind? kind)
     {
         var d = selectedDevice;
@@ -693,6 +759,7 @@ public sealed class MainViewModel : ObservableObject
         Save();
     }
 
+    // Saves right away when the watch box is ticked.
     public void SaveWatch()
     {
         Save();
@@ -778,7 +845,9 @@ public sealed class MainViewModel : ObservableObject
         };
         if (dialog.ShowDialog() != true) return;
 
-        static string Cell(string s) => "\"" + s.Replace("\"", "\"\"") + "\"";
+        // Names come from other devices. A leading apostrophe keeps Excel from running one as a formula.
+        static string Cell(string s) =>
+            "\"" + (s.TrimStart() is { Length: > 0 } t && "=+-@".Contains(t[0]) ? "'" : "") + s.Replace("\"", "\"\"") + "\"";
         var sb = new StringBuilder();
         sb.AppendLine("Name,IP,MAC,Vendor,Model,Hostname,mDNS name,UPnP name,NetBIOS name,Services,Online,Latency (ms),Packet loss,First seen,Last seen");
         foreach (var d in Devices.OrderBy(d => d.SortKey))

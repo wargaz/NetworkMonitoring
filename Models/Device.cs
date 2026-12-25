@@ -16,24 +16,24 @@ public sealed class Device : ObservableObject
     readonly Queue<double> history = new();
     int pingsSent, pingsLost, failStreak;
 
-    public Device(IPAddress ip) { address = ip; }
+    public Device(IPAddress ip) { address = ip; Ip = ip.ToString(); }
 
     IPAddress address;
     public IPAddress Address
     {
         get => address;
-        set { if (Set(ref address, value)) { OnPropertyChanged(nameof(Ip)); OnPropertyChanged(nameof(SortKey)); Refresh(); } }
+        set { if (Set(ref address, value)) { Ip = value.ToString(); OnPropertyChanged(nameof(Ip)); OnPropertyChanged(nameof(SortKey)); Refresh(); } }
     }
-    public string Ip => address.ToString();
+    public string Ip { get; private set; }
     public uint SortKey => IpUtil.ToUInt(address);
 
     PhysicalAddress? physical;
     public PhysicalAddress? Physical
     {
         get => physical;
-        set { if (Set(ref physical, value)) { OnPropertyChanged(nameof(Mac)); OnPropertyChanged(nameof(Key)); } }
+        set { if (Set(ref physical, value)) { Mac = IpUtil.FormatMac(value); OnPropertyChanged(nameof(Mac)); OnPropertyChanged(nameof(Key)); } }
     }
-    public string Mac => IpUtil.FormatMac(physical);
+    public string Mac { get; private set; } = "";
 
     // MAC is the stable identity. IP addresses move around with DHCP.
     public string Key => Mac != "" ? Mac : Ip;
@@ -45,7 +45,10 @@ public sealed class Device : ObservableObject
     public string Hostname { get => hostname; set { if (Set(ref hostname, value)) Refresh(); } }
 
     string mdnsName = "";
-    public string MdnsName { get => mdnsName; set { if (Set(ref mdnsName, value)) Refresh(); } }
+    public string MdnsName { get => mdnsName; set { if (Set(ref mdnsName, ServiceSuffix.Replace(value ?? "", ""))) Refresh(); } }
+    // Some answers hold the full service name: "Kitchen lamp._matterc._udp.local." -> "Kitchen lamp".
+    static readonly System.Text.RegularExpressions.Regex ServiceSuffix = new(
+        @"\._[^.]+\._(tcp|udp)(\.local)?\.?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     IReadOnlyList<string> services = Array.Empty<string>();
     public IReadOnlyList<string> Services
@@ -83,7 +86,7 @@ public sealed class Device : ObservableObject
     public bool IsNew { get => isNew; set => Set(ref isNew, value); }
 
     bool isOnline;
-    public bool IsOnline { get => isOnline; set { if (Set(ref isOnline, value)) OnPropertyChanged(nameof(StatusText)); } }
+    public bool IsOnline { get => isOnline; set { if (Set(ref isOnline, value)) { OnPropertyChanged(nameof(StatusText)); OnPropertyChanged(nameof(LatencyText)); } } }
 
     // Some devices only answer ARP. They are found by scans but cannot have their latency measured.
     bool respondsToPing;
@@ -193,7 +196,7 @@ public sealed class Device : ObservableObject
     {
         // "my-laptop.home.lan" -> "my-laptop". Keep full names that are only an IP-like string.
         int dot = host.IndexOf('.');
-        return dot > 0 && !char.IsDigit(host[0]) ? host[..dot] : host;
+        return dot > 0 && !IPAddress.TryParse(host, out _) ? host[..dot] : host;
     }
 
     static readonly System.Text.RegularExpressions.Regex VendorSuffix = new(
@@ -231,8 +234,21 @@ public sealed class Device : ObservableObject
         string text = (" " + customName + " " + mdnsName + " " + upnpName + " " + model + " " + netbiosName + " " +
                        hostname + " " + vendor + " " + ServicesText + " ").ToLowerInvariant();
         foreach (var (kind, words) in Hints)
-            if (words.Any(text.Contains)) return kind;
+            if (words.Any(w => HasWord(text, w))) return kind;
         return DeviceKind.Unknown;
+    }
+
+    // Short words must stand alone: "nas" should match "my-nas" but not "jonas".
+    static bool HasWord(string text, string word)
+    {
+        for (int i = text.IndexOf(word, StringComparison.Ordinal); i >= 0; i = text.IndexOf(word, i + 1, StringComparison.Ordinal))
+        {
+            int end = i + word.Length;
+            bool startsInside = char.IsLetter(word[0]) && i > 0 && char.IsLetter(text[i - 1]);
+            bool endsInside = char.IsLetter(word[^1]) && end < text.Length && char.IsLetter(text[end]);
+            if (word.Length > 4 || (!startsInside && !endsInside)) return true;
+        }
+        return false;
     }
 
     // ---- Latency ----
@@ -284,6 +300,15 @@ public sealed class Device : ObservableObject
 
         OnPropertyChanged(nameof(StatsText));
         OnPropertyChanged(nameof(LossText));
+    }
+
+    // A scan found the device, but it did not answer ping. If it has stopped answering altogether,
+    // stop measuring it. Otherwise the next lost ping would call it offline again after every scan.
+    public void FoundWithoutPing()
+    {
+        if (failStreak < 4) return;
+        failStreak = 0;
+        RespondsToPing = false;
     }
 
     public string StatusText =>

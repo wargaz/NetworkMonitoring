@@ -26,7 +26,9 @@ public static class DnsProbe
             {
                 var answer = await udp.ReceiveAsync(timeout.Token);
                 var b = answer.Buffer;
-                if (b.Length >= 2 && (b[0] << 8 | b[1]) == id) return sw.ElapsedMilliseconds;
+                if (b.Length < 12 || (b[0] << 8 | b[1]) != id) continue;
+                // 0 is an answer and 3 is "no such name". Anything else means the server could not look it up.
+                return (b[3] & 15) is 0 or 3 ? sw.ElapsedMilliseconds : null;
             }
         }
         catch

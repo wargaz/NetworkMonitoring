@@ -92,7 +92,7 @@ public static class CopyText
         }
         catch
         {
-            Toast.Show(window, "Could not copy to the clipboard", null);
+            Toast.Show(window, "Could not copy to the clipboard", null, isError: true);
         }
     }
 
@@ -109,7 +109,7 @@ public static class Toast
     static Popup? current;
     static DispatcherTimer? timer;
 
-    public static void Show(Window? window, string title, string? detail)
+    public static void Show(Window? window, string title, string? detail, bool isError = false)
     {
         if (window?.Content is not UIElement target) return;
         current?.SetCurrentValue(Popup.IsOpenProperty, false);
@@ -125,9 +125,9 @@ public static class Toast
         }
         text.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
 
-        var icon = new TextBlock { Text = ((char)0xE73E).ToString(), FontSize = 14, Margin = new Thickness(0, 1, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        var icon = new TextBlock { Text = ((char)(isError ? 0xE783 : 0xE73E)).ToString(), FontSize = 14, Margin = new Thickness(0, 1, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         icon.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
-        icon.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorSuccessBrush");
+        icon.SetResourceReference(TextBlock.ForegroundProperty, isError ? "SystemFillColorCriticalBrush" : "SystemFillColorSuccessBrush");
 
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(icon);

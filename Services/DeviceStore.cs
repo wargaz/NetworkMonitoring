@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 using NetworkMonitoring.Models;
 
 namespace NetworkMonitoring.Services;
@@ -27,36 +26,10 @@ public sealed class KnownDevice
 // %APPDATA%\NetworkMonitoring\devices.json, so new devices can be told apart from known ones.
 public static class DeviceStore
 {
-    static readonly string Folder = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetworkMonitoring");
-    static readonly string FilePath = Path.Combine(Folder, "devices.json");
-    static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    static readonly string FilePath = Path.Combine(AppSettings.Folder, "devices.json");
 
-    public static List<KnownDevice> Load()
-    {
-        try
-        {
-            if (!File.Exists(FilePath)) return new();
-            return JsonSerializer.Deserialize<List<KnownDevice>>(File.ReadAllText(FilePath)) ?? new();
-        }
-        catch
-        {
-            return new();
-        }
-    }
+    public static List<KnownDevice> Load() =>
+        JsonFile.Read<List<KnownDevice?>>(FilePath)?.OfType<KnownDevice>().ToList() ?? new();
 
-    public static void Save(IEnumerable<KnownDevice> devices)
-    {
-        try
-        {
-            Directory.CreateDirectory(Folder);
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(devices.ToList(), Options));
-            File.Move(tmp, FilePath, overwrite: true);
-        }
-        catch
-        {
-            // Not being able to save names is annoying but should never crash the app.
-        }
-    }
+    public static void Save(IEnumerable<KnownDevice> devices) => JsonFile.Write(FilePath, devices.ToList());
 }

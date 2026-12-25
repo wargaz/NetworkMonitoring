@@ -5,7 +5,7 @@ namespace NetworkMonitoring.Services;
 
 public sealed record OpenPort(int Port, string Name)
 {
-    public bool IsWeb => Port is 80 or 443 or 8080 or 8443 or 8000 or 8008 or 5000 or 32400;
+    public bool IsWeb => Port is 80 or 443 or 3000 or 8080 or 8443 or 8000 or 8008 or 5000 or 32400;
     public string UrlFor(string ip) => (Port is 443 or 8443 ? "https" : "http") + "://" + ip + (Port is 80 or 443 ? "" : ":" + Port);
     public string Label => $"{Port}  ·  {Name}";
 }

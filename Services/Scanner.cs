@@ -14,27 +14,36 @@ public static class Scanner
     static extern int SendARP(uint destIp, uint srcIp, byte[] macAddr, ref uint physAddrLen);
 
     public static async Task ScanAsync(LocalNetwork network, Action<ScanHit> onHit,
-        IProgress<double>? progress, CancellationToken ct)
+        IProgress<double>? progress, int parallel, CancellationToken ct)
     {
         // SendARP blocks for up to a few seconds per missing host, so it needs many threads at once.
         ThreadPool.GetMinThreads(out int workers, out int io);
-        if (workers < 160) ThreadPool.SetMinThreads(160, io);
+        if (workers < parallel + 32) ThreadPool.SetMinThreads(parallel + 32, io);
 
         var hosts = network.Hosts().Where(ip => !ip.Equals(network.Address)).ToList();
+        // On large networks the router can be outside the part that is scanned.
+        if (network.Gateway != null && !hosts.Contains(network.Gateway)) hosts.Add(network.Gateway);
         int done = 0;
 
-        var options = new ParallelOptions { MaxDegreeOfParallelism = 128, CancellationToken = ct };
-        await Parallel.ForEachAsync(hosts, options, async (ip, token) =>
+        var options = new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct };
+        try
         {
-            var ping = PingAsync(ip, 900);
-            var arp = Task.Run(() => Arp(ip, network.Address), token);
-            await Task.WhenAll(ping, arp);
+            await Parallel.ForEachAsync(hosts, options, async (ip, token) =>
+            {
+                var ping = PingAsync(ip, 900);
+                var arp = Task.Run(() => Arp(ip, network.Address), token);
+                await Task.WhenAll(ping, arp);
 
-            if (ping.Result != null || arp.Result != null)
-                onHit(new ScanHit(ip, arp.Result, ping.Result));
+                if (ping.Result != null || arp.Result != null)
+                    onHit(new ScanHit(ip, arp.Result, ping.Result));
 
-            progress?.Report(Interlocked.Increment(ref done) / (double)hosts.Count);
-        });
+                progress?.Report(Interlocked.Increment(ref done) / (double)hosts.Count);
+            });
+        }
+        finally
+        {
+            ThreadPool.SetMinThreads(workers, io);
+        }
     }
 
     public static async Task<long?> PingAsync(IPAddress ip, int timeoutMs)

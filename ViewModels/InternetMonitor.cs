@@ -26,8 +26,10 @@ public sealed class InternetMonitor : ObservableObject
     readonly Queue<double> history = new();
     readonly List<Outage> outages;
     int badStreak;
-    DateTime lastCheck;
+    DateTime lastCheck, settledAt;
     bool checking;
+    // The router that has answered a ping. Some never do, and then silence means nothing.
+    IPAddress? answeringRouter;
 
     public event Action<string, string>? Alert;
 
@@ -36,6 +38,7 @@ public sealed class InternetMonitor : ObservableObject
         outages = JsonFile.Read<List<Outage>>(FilePath) ?? new();
         // An outage still open from last time ended when the app stopped watching.
         foreach (var o in outages.Where(o => o.End == null)) o.End = o.Start;
+        outages.RemoveAll(o => o.Start < DateTime.Now.AddDays(-30));
         UpdateOutageText();
     }
 
@@ -93,8 +96,18 @@ public sealed class InternetMonitor : ObservableObject
         try
         {
             var now = DateTime.Now;
-            // After sleep or hibernation the first failed checks say nothing about the line.
-            if (now - lastCheck > TimeSpan.FromSeconds(30)) badStreak = 0;
+            // Right after start, sleep or hibernation the network needs a moment. Failed checks say
+            // nothing about the line yet, and the time asleep is not part of an outage.
+            if (now - lastCheck > TimeSpan.FromSeconds(30))
+            {
+                badStreak = 0;
+                settledAt = now.AddSeconds(30);
+                if (IsDown)
+                {
+                    outages[^1].End = lastCheck > outages[^1].Start ? lastCheck : outages[^1].Start;
+                    Save();
+                }
+            }
             lastCheck = now;
 
             var network = Network;
@@ -115,10 +128,14 @@ public sealed class InternetMonitor : ObservableObject
             long? router = routerPing.Result;
             long? internet = new[] { cloudflare.Result, google.Result }.Where(v => v != null).Min();
 
+            if (router != null) answeringRouter = gateway;
+
             if (internet == null)
             {
-                if (gateway != null && router == null)
+                if (gateway != null && router == null && gateway.Equals(answeringRouter))
                     Record(null, InternetState.NoRouter, "The router does not answer. Check the cable or Wi-Fi, or restart the router.");
+                else if (router == null)
+                    Record(null, InternetState.NoInternet, "Nothing on the internet answers, and neither does a router. It can be the network here or the internet provider.");
                 else
                     Record(null, InternetState.NoInternet, "The router answers, but nothing beyond it. Likely a problem at your internet provider.");
                 return;
@@ -147,6 +164,14 @@ public sealed class InternetMonitor : ObservableObject
         }
     }
 
+    // An outage still open when the app closes ends there, as nobody watches after that.
+    public void Stop()
+    {
+        if (!IsDown) return;
+        outages[^1].End = DateTime.Now;
+        Save();
+    }
+
     double Loss()
     {
         var recent = history.TakeLast(12).ToList();
@@ -155,7 +180,8 @@ public sealed class InternetMonitor : ObservableObject
 
     void Record(long? ms, InternetState newState, string text)
     {
-        history.Enqueue(ms ?? double.NaN);
+        // Without a network nothing was checked, so it does not count as a lost check.
+        if (newState != InternetState.Offline) history.Enqueue(ms ?? double.NaN);
         while (history.Count > HistoryLength) history.Dequeue();
         History = history.ToArray();
 
@@ -163,7 +189,7 @@ public sealed class InternetMonitor : ObservableObject
         badStreak = bad ? badStreak + 1 : 0;
 
         // One failed check can be a lost packet. Two in a row (10 seconds) is an outage.
-        if (bad && badStreak >= 2 && !IsDown)
+        if (bad && badStreak >= 2 && !IsDown && DateTime.Now >= settledAt)
         {
             outages.Add(new Outage { Start = DateTime.Now.AddSeconds(-5), Cause = Title_(newState) });
             Save();
