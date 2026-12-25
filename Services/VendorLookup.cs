@@ -38,21 +38,11 @@ public static class VendorLookup
         }
     }
 
-    // Warm up the list in the background so the first scan is not slowed down by it.
-    public static void Preload() => Task.Run(() =>
+    // Saved devices already have a manufacturer. With those, the list is only loaded for new devices.
+    public static void Remember(string mac, string vendor)
     {
-        try
-        {
-            lock (gate)
-            {
-                matcher ??= Load();
-                release.Change(KeepLoaded, Timeout.InfiniteTimeSpan);
-            }
-        }
-        catch
-        {
-        }
-    });
+        if (vendor != "" && PhysicalAddress.TryParse(mac.Replace(":", "-"), out var address)) known[address] = vendor;
+    }
 
     static AddressMatcher Load()
     {

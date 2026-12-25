@@ -22,6 +22,7 @@ public sealed record Warning(string Title, string Detail);
 public sealed class MainViewModel : ObservableObject
 {
     static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(2);
+    static readonly TimeSpan TrayPingInterval = TimeSpan.FromSeconds(5);
     static readonly TimeSpan RescanInterval = TimeSpan.FromMinutes(3);
     static readonly IPAddress InternetTarget = IPAddress.Parse("1.1.1.1");
 
@@ -122,7 +123,7 @@ public sealed class MainViewModel : ObservableObject
             () => SelectedDevice is { IsSelf: false });
         TraceInternetCommand = new RelayCommand(() => TraceWindow.Open(InternetTarget, "the internet"));
 
-        pingTimer = new DispatcherTimer { Interval = PingInterval };
+        pingTimer = new DispatcherTimer { Interval = TrayPingInterval };
         pingTimer.Tick += async (_, _) => await PingAllAsync();
         rescanTimer = new DispatcherTimer { Interval = RescanInterval };
         rescanTimer.Tick += (_, _) => { if (!IsScanning) _ = ScanAsync(quiet: true); };
@@ -142,7 +143,7 @@ public sealed class MainViewModel : ObservableObject
 
     public void Start()
     {
-        VendorLookup.Preload();
+        foreach (var k in known.Values) VendorLookup.Remember(k.Mac, k.Vendor);
         RefreshNetworks();
         pingTimer.Start();
         rescanTimer.Start();
@@ -150,6 +151,9 @@ public sealed class MainViewModel : ObservableObject
         internetTimer.Start();
         _ = InternetTickAsync();
     }
+
+    // Live latency needs quick pings, but only while somebody is looking.
+    public void WindowShown(bool shown) => pingTimer.Interval = shown ? PingInterval : TrayPingInterval;
 
     public void Stop()
     {

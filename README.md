@@ -14,7 +14,7 @@ A Windows 11 app that shows every device on your home network and keeps an eye o
   - the manufacturer, worked out from the MAC address
 
   The app guesses what kind of device it is (router, computer, phone, TV, printer, smart home, server) and shows a matching icon.
-- **Live latency.** Every device that answers ping is pinged every 2 seconds. Each device gets a small graph of the last two minutes, plus average, min and max. Packet loss counts from when the app started watching.
+- **Live latency.** Every device that answers ping is pinged every 2 seconds, or every 5 while the app is only in the tray. Each device gets a small graph of its latest replies, plus average, min and max. Packet loss counts from when the app started watching.
 - **Remembers devices.** Devices you have seen before are saved, including your own names for them. When a device you haven't seen before joins, a notice shows it. Devices that left still appear greyed out, with when they were last seen.
 - **Internet status.** Every 5 seconds the app checks the router, two internet servers and your DNS server. If something breaks, it tells you where: the router, the internet connection, or only DNS. Outages are logged for 30 days.
 - **Uptime history.** For each device, a timeline of the last 24 hours and 7 days shows when it was online, with an uptime percentage. Time when the app wasn't watching is shown grey, so it isn't counted as offline.

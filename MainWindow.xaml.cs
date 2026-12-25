@@ -36,6 +36,7 @@ public partial class MainWindow : Window
         tray.Text = vm.TrayText;
 
         Closing += Window_Closing;
+        IsVisibleChanged += (_, _) => vm.WindowShown(IsVisible);
     }
 
     // The close button already hides the window in the tray, so minimize and maximize are removed.
