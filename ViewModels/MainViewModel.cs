@@ -46,6 +46,7 @@ public sealed class MainViewModel : ObservableObject
     bool pinging;
     // Every device stopped answering at once: most likely this computer lost its own connection.
     bool linkLost;
+    DateTime linkLostSince;
     // The network list is being rebuilt, or the app (not the user) is picking a network.
     bool refreshingNetworks, autoSelecting, pickedByUser;
     // New devices not announced yet. Kept between scans, so a stopped scan does not lose them.
@@ -392,7 +393,8 @@ public sealed class MainViewModel : ObservableObject
         }
 
         // Devices count as "new" only once this network has been scanned before.
-        bool markNew = settings.ScannedNetworks!.Contains(network.Id);
+        bool markNew = settings.ScannedNetworks!.Contains(network.Id) && known.Values.Any(k => k.NetworkId == network.Id);
+        var started = DateTime.Now;
         var seen = new HashSet<Device>();
 
         IsScanning = !quiet;
@@ -437,9 +439,14 @@ public sealed class MainViewModel : ObservableObject
         if (Stopped()) return;
 
         // A scan that found nobody else says something about this computer, not about the devices.
-        if (!linkLost && seen.Count > 1)
-            foreach (var d in Devices.Where(d => !seen.Contains(d) && d.IsOnline && d.LatencyMs == null))
+        // Windows remembers addresses for a while, so right after a loss a scan can still "find" devices.
+        bool wasLost = linkLost;
+        if (seen.Count > 1 && (!wasLost || started - linkLostSince > TimeSpan.FromMinutes(1)))
+        {
+            linkLost = false;
+            foreach (var d in Devices.Where(d => !seen.Contains(d) && d.IsOnline && (wasLost || d.LatencyMs == null)))
                 d.IsOnline = false;
+        }
 
         if (!quiet) ScanText = "Looking up names…";
         var names = await mdns;
@@ -614,8 +621,14 @@ public sealed class MainViewModel : ObservableObject
 
             // When all devices go silent in the same round, this computer (or the router) is cut off.
             // Then nothing is known about the others, so don't call them offline.
-            var others = Enumerable.Range(0, targets.Count).Where(i => targets[i].IsOnline && !targets[i].IsSelf).ToList();
-            linkLost = others.Count >= 2 && others.All(i => results[i] == null);
+            // It stays that way until somebody answers, or a scan shows that the connection works.
+            var others = Enumerable.Range(0, targets.Count).Where(i => !targets[i].IsSelf).ToList();
+            if (others.Any(i => results[i] != null)) linkLost = false;
+            else if (!linkLost && others.Count(i => targets[i].IsOnline) >= 2)
+            {
+                linkLost = true;
+                linkLostSince = DateTime.Now;
+            }
 
             for (int i = 0; i < targets.Count; i++)
             {

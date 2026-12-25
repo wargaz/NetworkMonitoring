@@ -13,12 +13,20 @@ public static class Scanner
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     static extern int SendARP(uint destIp, uint srcIp, byte[] macAddr, ref uint physAddrLen);
 
+    // Scans can overlap for a moment when one is stopped and the next starts.
+    static readonly object threadsGate = new();
+    static int running, normalWorkers;
+
     public static async Task ScanAsync(LocalNetwork network, Action<ScanHit> onHit,
         IProgress<double>? progress, int parallel, CancellationToken ct)
     {
         // SendARP blocks for up to a few seconds per missing host, so it needs many threads at once.
-        ThreadPool.GetMinThreads(out int workers, out int io);
-        if (workers < parallel + 32) ThreadPool.SetMinThreads(parallel + 32, io);
+        lock (threadsGate)
+        {
+            ThreadPool.GetMinThreads(out int workers, out int io);
+            if (running++ == 0) normalWorkers = workers;
+            if (workers < parallel + 32) ThreadPool.SetMinThreads(parallel + 32, io);
+        }
 
         var hosts = network.Hosts().Where(ip => !ip.Equals(network.Address)).ToList();
         // On large networks the router can be outside the part that is scanned.
@@ -42,7 +50,11 @@ public static class Scanner
         }
         finally
         {
-            ThreadPool.SetMinThreads(workers, io);
+            lock (threadsGate)
+            {
+                ThreadPool.GetMinThreads(out _, out int io);
+                if (--running == 0) ThreadPool.SetMinThreads(normalWorkers, io);
+            }
         }
     }
 
